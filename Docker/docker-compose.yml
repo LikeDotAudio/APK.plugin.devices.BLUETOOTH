@@ -1,0 +1,31 @@
+# PLUGIN:BLUETOOTH — Bluetooth & BLE discovery, signal RSSI and GATT inspector.
+#     COMPOSE_PROFILES=baremetal docker compose -f 'PODS/POD:THICK/plugin/PLUGIN:BLUETOOTH/Docker/docker-compose.yml' up -d --build
+
+name: apk-audio
+
+services:
+  bluetooth:
+    extends:
+      file: "../../../discovery/Docker/plugin-base.yml"
+      service: plugin-host
+    container_name: Plugin-BLUETOOTH
+    command: ["python3", "/app/SRC/apkaudio_bluetooth.py"]
+    profiles: [baremetal, discovery]
+    network_mode: "host"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
+    environment:
+      MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      APK_BT_ADAPTER: ${APK_BT_ADAPTER:-hci0}
+      APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-5}
+
+volumes:
+  apk-audio-logs:
+    name: apk-audio-logs
+    external: true
+  mac-lookup-cache:
+    name: apk-audio-mac-lookup-cache
