@@ -1,12 +1,12 @@
-# PLUGIN:BLUETOOTH — Bluetooth & BLE discovery, signal RSSI and GATT inspector.
-#     COMPOSE_PROFILES=baremetal docker compose -f 'PODS/POD:THICK/plugin/PLUGIN:BLUETOOTH/Docker/docker-compose.yml' up -d --build
+# PLUGIN.BLUETOOTH — Bluetooth & BLE discovery, signal RSSI and GATT inspector.
+#     COMPOSE_PROFILES=baremetal docker compose -f 'PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/Docker/docker-compose.yml' up -d --build
 
 name: apk-audio
 
 services:
   bluetooth:
     extends:
-      file: "../../../discovery/Docker/plugin-base.yml"
+      file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
       service: plugin-host
     container_name: Plugin-BLUETOOTH
     command: ["python3", "/app/SRC/apkaudio_bluetooth.py"]
