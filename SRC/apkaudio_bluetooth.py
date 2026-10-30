@@ -87,14 +87,21 @@ def _load_plugin_api():
 HCIGETDEVINFO = 0x800448D3
 HCI_DEV_INFO_SIZE = 92
 NO_ADDRESS = "00:00:00:00:00:00"
+# hci_dev_info.flags (u32 at offset 16) bit HCI_UP (enum hci_state, = 0).
+HCI_FLAGS_OFFSET = 16
+HCI_UP = 1 << 0
 
 
-def hci_address(dev_id):
-    """The controller's BD address from HCIGETDEVINFO, or "" when it is unknown.
+def hci_dev_info(dev_id):
+    """(address, up) from HCIGETDEVINFO; ("", None) when the kernel can't be asked.
 
-    A controller that never came up reports 00:00:00:00:00:00: that is "not
-    known", not an address, so it is "" too. Any failure (no AF_BLUETOOTH, a
-    container outside the host netns, a controller that just left) is "".
+    `address` is "" when unknown: a controller that never came up reports
+    00:00:00:00:00:00, which is "not known", not an address. `up` is the
+    HCI_UP flag — the controller is initialised and usable — not mere
+    presence in sysfs (a USB controller that failed to initialise is listed
+    there, DOWN, with an all-zero address). Any failure (no AF_BLUETOOTH, a
+    container outside the host netns, a controller that just left) is
+    ("", None): unverified, so never reported up.
     """
     try:
         import fcntl
@@ -102,8 +109,24 @@ def hci_address(dev_id):
             buf = bytearray(struct.pack("<H", dev_id) + bytes(HCI_DEV_INFO_SIZE - 2))
             fcntl.ioctl(s, HCIGETDEVINFO, buf)
     except (OSError, AttributeError, ValueError):
-        return ""
-    return bdaddr_text(bytes(buf[10:16]))
+        return "", None
+    return parse_dev_info(bytes(buf))
+
+
+def parse_dev_info(raw):
+    """struct hci_dev_info bytes -> (address, up)."""
+    flags = struct.unpack_from("<I", raw, HCI_FLAGS_OFFSET)[0]
+    return bdaddr_text(raw[10:16]), bool(flags & HCI_UP)
+
+
+def hci_address(dev_id):
+    """The controller's BD address from HCIGETDEVINFO, or "" when it is unknown."""
+    return hci_dev_info(dev_id)[0]
+
+
+def adapter_status(up):
+    """`up` / `down` from HCI_UP; `unknown` when HCIGETDEVINFO could not be asked."""
+    return "unknown" if up is None else ("up" if up else "down")
 
 
 def bdaddr_text(raw):
@@ -118,6 +141,8 @@ def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
     `wanted` is `adapter_filter(APK_BT_ADAPTER)`: None lists every hci*.
     The address comes from a sysfs `address` file when a kernel has one, else
     from HCIGETDEVINFO; "" when neither knows it (the field is then left out).
+    `up` is HCIGETDEVINFO's HCI_UP flag (None when it could not be read):
+    being listed in sysfs says only that the controller exists.
     """
     adapters = []
     if os.path.exists(base):
@@ -133,9 +158,11 @@ def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
                         pass
                 if addr.upper() == NO_ADDRESS:
                     addr = ""
-                if not addr and entry[3:].isdigit():
-                    addr = hci_address(int(entry[3:]))
-                adapters.append({"adapter": entry, "address": addr})
+                up = None
+                if entry[3:].isdigit():
+                    info_addr, up = hci_dev_info(int(entry[3:]))
+                    addr = addr or info_addr
+                adapters.append({"adapter": entry, "address": addr, "up": up})
     return adapters
 
 def main():
@@ -159,7 +186,7 @@ def main():
         )
 
     def api_fields():
-        return {"agents": ["sysfs_scan"], "presence_online": len(discover_sysfs_adapters(wanted))}
+        return {"agents": ["sysfs_scan"], "presence_online": sum(1 for a in discover_sysfs_adapters(wanted) if a["up"])}
 
     def on_connect(client, userdata, flags, rc, *rest):
         # EVERY connect: the subscription does not survive a clean session,
@@ -243,9 +270,13 @@ def sweep(client, wanted=None):
             # on the bus reads as "cleared", and an all-zero one as an identity.
             if ad["address"]:
                 client.publish(f"{TOPIC_DEVICE}/{key}/address", ad["address"])
-            client.publish(f"{TOPIC_DEVICE}/{key}/status", "online")
+            # up/down is the kernel's HCI_UP flag, not presence in sysfs: a
+            # controller that never finished initialising is listed but DOWN.
+            client.publish(f"{TOPIC_DEVICE}/{key}/status", adapter_status(ad["up"]))
             client.publish(f"{TOPIC_DEVICE}/{key}/device_class", "HCI Controller")
-            client.publish(f"{TOPIC_DEVICE}/{key}/last_online", time.strftime("%Y-%m-%d %H:%M:%S"))
+            # Only a controller seen up was online at this instant.
+            if ad["up"]:
+                client.publish(f"{TOPIC_DEVICE}/{key}/last_online", time.strftime("%Y-%m-%d %H:%M:%S"))
     return {ad["adapter"] for ad in adapters}
 
 if __name__ == "__main__":
