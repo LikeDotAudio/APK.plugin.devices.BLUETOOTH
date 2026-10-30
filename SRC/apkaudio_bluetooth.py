@@ -7,14 +7,19 @@ MIT Licence. Free, for everyone, for ever.
 Lists this host's Bluetooth CONTROLLERS (/sys/class/bluetooth/hci*) and
 publishes each one to the APK.audio MQTT bus. It does not talk to BlueZ or
 D-Bus, scan for peripherals, read GATT or take any command:
-    APK.audio/System/Protocols/bluetooth/Device/<hciN>/<field>   (retained)
+    APK.audio/System/Protocols/bluetooth/Device/<hciN>/<field>   (NOT retained,
+                                                                  restated every sweep)
     APK.audio/System/Protocols/bluetooth/Scan/State              (retained)
     APK.audio/System/Protocols/bluetooth/Scan/Log
 
-UNREACHABLE IS DEAD: a controller that leaves sysfs has its retained fields
-cleared on the next sweep, and a stop (SIGTERM from `docker stop`, or ^C)
-clears them all and says `Scan/State = idle`. A death says `error` through the
-last will, so nothing claims `scanning` for a process that is gone.
+APK_BT_ADAPTER picks the controllers: `*` (the default) or empty lists every
+hci* in sysfs; `hci0` or `hci0,hci2` lists only those.
+
+UNREACHABLE IS DEAD: controller fields are restated every sweep and never
+retained, so a controller that leaves sysfs, a stop, AND a kill -9 all leave
+nothing behind — the fields just stop arriving. A stop says
+`Scan/State = idle`; a death says `error` through the last will. Retained
+controller fields from an older build (or a killed one) are cleared on connect.
 """
 
 import os
@@ -29,7 +34,7 @@ log = logging.getLogger("apkaudio-bluetooth")
 
 MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", 1883))
-BT_ADAPTER = os.environ.get("APK_BT_ADAPTER", "hci0")
+BT_ADAPTER = os.environ.get("APK_BT_ADAPTER", "*")
 SCAN_INTERVAL = int(os.environ.get("APK_BT_SCAN_INTERVAL", 5))
 
 TOPIC_ROOT = "APK.audio/System/Protocols/bluetooth"
@@ -37,8 +42,17 @@ TOPIC_DEVICE = f"{TOPIC_ROOT}/Device"
 TOPIC_SCAN_STATE = f"{TOPIC_ROOT}/Scan/State"
 TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
 TOKEN = "bluetooth"
-# Every retained field one controller owns; cleared together when it goes.
+# Every field one controller owns.
 ADAPTER_FIELDS = ("name", "address", "status", "device_class", "last_online")
+
+
+def adapter_filter(value):
+    """`APK_BT_ADAPTER` as a set of controller names, or None for "all".
+
+    `*` or empty means every hci* sysfs lists; otherwise a comma-separated list.
+    """
+    names = {n.strip() for n in (value or "").split(",") if n.strip()}
+    return None if not names or "*" in names else names
 PLUGIN_VERSION = "0.1.0"
 
 
@@ -62,13 +76,15 @@ def _load_plugin_api():
         log.warning(f"apk_plugin_api not found ({e}); no incoming/api document will be published")
         return None
 
-def discover_sysfs_adapters():
-    """Inspect /sys/class/bluetooth for adapters on Linux."""
+def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
+    """Inspect /sys/class/bluetooth for adapters on Linux.
+
+    `wanted` is `adapter_filter(APK_BT_ADAPTER)`: None lists every hci*.
+    """
     adapters = []
-    base = "/sys/class/bluetooth"
     if os.path.exists(base):
-        for entry in os.listdir(base):
-            if entry.startswith("hci"):
+        for entry in sorted(os.listdir(base)):
+            if entry.startswith("hci") and (wanted is None or entry in wanted):
                 addr_file = os.path.join(base, entry, "address")
                 addr = ""
                 if os.path.exists(addr_file):
@@ -82,8 +98,9 @@ def discover_sysfs_adapters():
 
 def main():
     log.info("Starting apkaudio-bluetooth BareMetal discovery daemon...")
-    adapters = discover_sysfs_adapters()
-    log.info(f"Detected Bluetooth adapters in sysfs: {adapters}")
+    wanted = adapter_filter(BT_ADAPTER)
+    adapters = discover_sysfs_adapters(wanted)
+    log.info(f"Detected Bluetooth adapters in sysfs (APK_BT_ADAPTER={BT_ADAPTER!r}): {adapters}")
 
     plugin_api = _load_plugin_api()
     api = None
@@ -100,7 +117,7 @@ def main():
         )
 
     def api_fields():
-        return {"agents": ["sysfs_scan"], "presence_online": len(discover_sysfs_adapters())}
+        return {"agents": ["sysfs_scan"], "presence_online": len(discover_sysfs_adapters(wanted))}
 
     def on_connect(client, userdata, flags, rc, *rest):
         # EVERY connect: the subscription does not survive a clean session,
@@ -108,11 +125,19 @@ def main():
         # `scanning` on every connect, after the will a reconnect re-arms.
         client.publish(TOPIC_SCAN_STATE, "scanning", qos=1, retain=True)
         client.publish(TOPIC_SCAN_LOG, f"Bluetooth controller sweep active, every {SCAN_INTERVAL}s")
+        # Controller fields are never retained now; anything retained under
+        # Device/ is left by an older build or a killed one. The broker replays
+        # it to this subscription and on_message clears it.
+        client.subscribe(f"{TOPIC_DEVICE}/+/+", qos=1)
         if api:
             api.attach(client)
             api.publish(client, **api_fields())
 
     def on_message(client, userdata, message):
+        if is_stale_retained(message):
+            log.info(f"clearing stale retained {message.topic}")
+            client.publish(message.topic, b"", qos=1, retain=True)
+            return
         if api:
             api.handle(message, **api_fields())
 
@@ -140,51 +165,43 @@ def main():
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, on_term)
 
-    published = set()
     try:
         while True:
-            published = sweep(client, published)
+            sweep(client, wanted)
             time.sleep(SCAN_INTERVAL)
     except (KeyboardInterrupt, SystemExit):
         log.info("Stopping Bluetooth discovery daemon.")
     finally:
         if client:
-            # Nothing is vouched for once the scanner stops: clear every
-            # controller it published, then say it is idle.
-            infos = [clear_adapter(client, key) for key in sorted(published)]
-            infos.append([client.publish(TOPIC_SCAN_STATE, "idle", qos=1, retain=True)])
-            for info in (i for group in infos for i in group):
-                info.wait_for_publish(timeout=2)
+            # Controller fields were never retained, so they simply stop
+            # arriving; only the retained state needs saying.
+            client.publish(TOPIC_SCAN_STATE, "idle", qos=1, retain=True).wait_for_publish(timeout=2)
             client.disconnect()
             client.loop_stop()
 
 
-def clear_adapter(client, key):
-    """Delete one controller's retained fields (an empty retained payload)."""
-    return [client.publish(f"{TOPIC_DEVICE}/{key}/{field}", b"", qos=1, retain=True)
-            for field in ADAPTER_FIELDS]
+def is_stale_retained(message):
+    """A retained, non-empty controller field: left by an older build or a kill."""
+    return (bool(message.retain) and bool(message.payload)
+            and message.topic.startswith(f"{TOPIC_DEVICE}/"))
 
 
-def sweep(client, published):
-    """Publish every controller sysfs lists now; clear those it no longer does.
+def sweep(client, wanted=None):
+    """Restate every wanted controller sysfs lists now (unretained).
 
-    Returns the set of controller names now on the bus.
+    A controller that leaves sysfs is simply not restated: there is nothing
+    retained to clear. Returns the set of controller names published.
     """
-    adapters = discover_sysfs_adapters()
-    present = {ad["adapter"] for ad in adapters}
+    adapters = discover_sysfs_adapters(wanted)
     if client:
-        for key in sorted(published - present):
-            log.info(f"{key} left sysfs; clearing its retained fields")
-            clear_adapter(client, key)
         for ad in adapters:
             key = ad["adapter"]
-            client.publish(f"{TOPIC_DEVICE}/{key}/name", f"Bluetooth Host Controller ({key})", retain=True)
-            client.publish(f"{TOPIC_DEVICE}/{key}/address", ad["address"], retain=True)
-            client.publish(f"{TOPIC_DEVICE}/{key}/status", "online", retain=True)
-            client.publish(f"{TOPIC_DEVICE}/{key}/device_class", "HCI Controller", retain=True)
-            client.publish(f"{TOPIC_DEVICE}/{key}/last_online", time.strftime("%Y-%m-%d %H:%M:%S"), retain=True)
-        return present
-    return set()
+            client.publish(f"{TOPIC_DEVICE}/{key}/name", f"Bluetooth Host Controller ({key})")
+            client.publish(f"{TOPIC_DEVICE}/{key}/address", ad["address"])
+            client.publish(f"{TOPIC_DEVICE}/{key}/status", "online")
+            client.publish(f"{TOPIC_DEVICE}/{key}/device_class", "HCI Controller")
+            client.publish(f"{TOPIC_DEVICE}/{key}/last_online", time.strftime("%Y-%m-%d %H:%M:%S"))
+    return {ad["adapter"] for ad in adapters}
 
 if __name__ == "__main__":
     main()

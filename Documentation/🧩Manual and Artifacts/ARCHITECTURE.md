@@ -18,20 +18,23 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 
 ## Flow
 
-1. `discover_sysfs_adapters` lists `/sys/class/bluetooth/hci*` and reads each `address`.
+1. `discover_sysfs_adapters` lists `/sys/class/bluetooth/hci*` — narrowed to the names in
+   `APK_BT_ADAPTER` (`adapter_filter`; `*` or empty = all, the default) — and reads each `address`.
 2. `_load_plugin_api` imports `apk_plugin_api` from `APK_PLUGIN_API_PATH`, else from
    `../../../DISCOVERY.Engine/SRC/RUNNER/python` beside the script; without it, no API document.
 3. Connect to `MQTT_HOST:MQTT_PORT` with `paho-mqtt` (username/password from
    `APK_MQTT_USERNAME` / `APK_MQTT_PASSWORD` when set). On every connect `PluginApi.attach` +
    `publish` put the retained `incoming/api` document up (fields: `agents: ["sysfs_scan"]`,
    `presence_online` = adapter count), `Scan/State = scanning` (retained) and one `Scan/Log`
-   line. The last will is `Scan/State = error` (retained).
+   line, and subscribes to `Device/+/+`: any retained non-empty field replayed there (left by an
+   older build or a killed one) is cleared with an empty retained payload (`is_stale_retained`).
+   The last will is `Scan/State = error` (retained).
 4. Every `APK_BT_SCAN_INTERVAL` seconds (default 5) `sweep` re-lists the adapters and publishes,
-   retained, `Device/<hciN>/name`, `address`, `status` (`online`), `device_class`
-   (`HCI Controller`), `last_online`; a controller published before and gone now has those five
-   fields cleared (`clear_adapter`, an empty retained payload).
+   NOT retained, `Device/<hciN>/name`, `address`, `status` (`online`), `device_class`
+   (`HCI Controller`), `last_online`; a controller gone from sysfs is simply not restated, so
+   neither a removal, a stop nor a `kill -9` leaves a field behind.
 5. `SIGTERM` (`docker stop`, turned into `SystemExit`) or `KeyboardInterrupt`: every published
-   controller is cleared, `Scan/State = idle`, each publish awaited, disconnect.
+   `Scan/State = idle`, awaited, disconnect.
 
 ## On the bus (what the code publishes)
 
@@ -39,7 +42,7 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 |---|---|---|
 | `Scan/State` | yes | `scanning`; `idle` on a stop; `error` (last will) on a death |
 | `Scan/Log` | no | one line per connect |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per host controller, cleared when it leaves sysfs and on stop |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
 | `incoming/api` (via `apk_plugin_api`) | yes | the plugin's self-description, as every plugin |
 
 ## Runtime

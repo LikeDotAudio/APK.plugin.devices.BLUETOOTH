@@ -16,10 +16,10 @@ peripherals or BLE advertisements, read GATT services, or take any command.
 |---|---|---|
 | `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `error` from the last will when the process dies |
 | `Scan/Log` | no | one line on each connect |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per controller; cleared when the controller leaves sysfs, and all cleared on stop |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | no — restated every sweep | one entry per controller `APK_BT_ADAPTER` selects (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
 | `incoming/api` | yes | the plugin's self-description (via `apk_plugin_api`), as every plugin |
 
-It subscribes to nothing but its own `incoming/api` request.
+It subscribes to its own `incoming/api` request and to `Device/+/+`, only to clear stale retained fields.
 
 More: [Documentation/](Documentation/README.md).
 

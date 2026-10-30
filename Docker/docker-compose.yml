@@ -30,7 +30,7 @@ services:
     environment:
       MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
       MQTT_PORT: ${MQTT_PORT:-1883}
-      APK_BT_ADAPTER: ${APK_BT_ADAPTER:-hci0}
+      APK_BT_ADAPTER: ${APK_BT_ADAPTER:-*}  # * = every hci*; or hci0,hci1
       APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-5}
 
 volumes:
