@@ -1,0 +1,49 @@
+# PLUGIN.BLUETOOTH architecture
+
+One Python script, `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth` 0.1.0, token `bluetooth`):
+a probe that lists the host's Bluetooth controllers and publishes them to the MQTT bus. Not a Rust
+crate and not a member of the `DISCOVERY.Engine/SRC` workspace — `plugin-includes.sh` finds no
+`Cargo.toml` here and leaves it out by detection.
+
+← [Manual and Artifacts](INDEX.md) · [Repo README](../../README.md)
+
+## Use
+
+```sh
+# on the host, from the checkout root (finds apk_plugin_api in DISCOVERY.Engine/SRC/RUNNER/python)
+pip install paho-mqtt
+MQTT_HOST=127.0.0.1 python3 PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py
+mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
+```
+
+## Flow
+
+1. `discover_sysfs_adapters` lists `/sys/class/bluetooth/hci*` and reads each `address`.
+2. `_load_plugin_api` imports `apk_plugin_api` from `APK_PLUGIN_API_PATH`, else from
+   `../../../DISCOVERY.Engine/SRC/RUNNER/python` beside the script; without it, no API document.
+3. Connect to `MQTT_HOST:MQTT_PORT` with `paho-mqtt` (username/password from
+   `APK_MQTT_USERNAME` / `APK_MQTT_PASSWORD` when set). On every connect `PluginApi.attach` +
+   `publish` put the retained `incoming/api` document up (fields: `agents: ["sysfs_scan"]`,
+   `presence_online` = adapter count). `Scan/State = scanning` (retained) and one `Scan/Log` line.
+4. Every `APK_BT_SCAN_INTERVAL` seconds (default 5) re-list the adapters and publish, retained,
+   `Device/<hciN>/name`, `address`, `status` (`online`), `device_class` (`HCI Controller`),
+   `last_online`.
+5. `KeyboardInterrupt`: `Scan/State = idle`, disconnect.
+
+## On the bus (what the code publishes)
+
+| Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
+|---|---|---|
+| `Scan/State` | yes | `scanning`, then `idle` on a clean stop |
+| `Scan/Log` | no | one start-up line |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per host controller |
+| `incoming/api` (via `apk_plugin_api`) | yes | the plugin's self-description, as every plugin |
+
+## Runtime
+
+`Docker/docker-compose.yml`: service `bluetooth`, container `Plugin-BLUETOOTH`, extends
+`plugin-host` from `DISCOVERY.Engine/Docker/plugin-base.yml`, host network, `NET_ADMIN` +
+`NET_RAW`, D-Bus system socket mounted read-only, profiles `baremetal` and `discovery`, command
+`python3 /app/SRC/apkaudio_bluetooth.py`. Marked `x-apk-standalone`: the shared
+`apk-plugins:local` image has no `python3`, so it is **stand-alone** and the engine does not
+include it.
