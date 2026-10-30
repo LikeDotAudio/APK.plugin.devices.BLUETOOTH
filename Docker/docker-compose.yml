@@ -1,4 +1,4 @@
-# PLUGIN.BLUETOOTH — Bluetooth & BLE discovery, signal RSSI and GATT inspector.
+# PLUGIN.BLUETOOTH — lists this host's Bluetooth controllers on the bus (sysfs only).
 #     COMPOSE_PROFILES=baremetal docker compose -f 'PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/Docker/docker-compose.yml' up -d --build
 
 name: apk-audio
@@ -18,17 +18,15 @@ services:
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
-      audio.apk.purpose: "Bluetooth and BLE discovery, signal RSSI and GATT inspection"
-      audio.apk.purpose.what: "apkaudio_bluetooth.py on host networking with the host's D-Bus system socket, reading BlueZ adapters and devices and publishing them under APK.audio/System/Protocols/bluetooth."
+      audio.apk.purpose: "Bluetooth host controllers listed on the bus"
+      audio.apk.purpose.what: "apkaudio_bluetooth.py reading /sys/class/bluetooth/hci* every APK_BT_SCAN_INTERVAL seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<hciN>. No BlueZ, no D-Bus, no peripheral scan, no commands."
       audio.apk.purpose.why: "Bluetooth peripherals near the bench are otherwise invisible to the bus. Not in the pod yet: the shared plugin image cannot run a Python script."
     command: ["python3", "/app/SRC/apkaudio_bluetooth.py"]
     profiles: [baremetal, discovery]
     network_mode: "host"
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-    volumes:
-      - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
+    # NO cap_add AND NO D-Bus SOCKET (LOOSE-bluetooth-readme-truth): the script
+    # reads sysfs files and opens no socket but the broker's, so it keeps the
+    # base's cap_drop: [ALL]. Give them back with the code that would use them.
     environment:
       MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
       MQTT_PORT: ${MQTT_PORT:-1883}

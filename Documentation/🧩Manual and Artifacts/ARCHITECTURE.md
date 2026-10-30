@@ -24,26 +24,29 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 3. Connect to `MQTT_HOST:MQTT_PORT` with `paho-mqtt` (username/password from
    `APK_MQTT_USERNAME` / `APK_MQTT_PASSWORD` when set). On every connect `PluginApi.attach` +
    `publish` put the retained `incoming/api` document up (fields: `agents: ["sysfs_scan"]`,
-   `presence_online` = adapter count). `Scan/State = scanning` (retained) and one `Scan/Log` line.
-4. Every `APK_BT_SCAN_INTERVAL` seconds (default 5) re-list the adapters and publish, retained,
-   `Device/<hciN>/name`, `address`, `status` (`online`), `device_class` (`HCI Controller`),
-   `last_online`.
-5. `KeyboardInterrupt`: `Scan/State = idle`, disconnect.
+   `presence_online` = adapter count), `Scan/State = scanning` (retained) and one `Scan/Log`
+   line. The last will is `Scan/State = error` (retained).
+4. Every `APK_BT_SCAN_INTERVAL` seconds (default 5) `sweep` re-lists the adapters and publishes,
+   retained, `Device/<hciN>/name`, `address`, `status` (`online`), `device_class`
+   (`HCI Controller`), `last_online`; a controller published before and gone now has those five
+   fields cleared (`clear_adapter`, an empty retained payload).
+5. `SIGTERM` (`docker stop`, turned into `SystemExit`) or `KeyboardInterrupt`: every published
+   controller is cleared, `Scan/State = idle`, each publish awaited, disconnect.
 
 ## On the bus (what the code publishes)
 
 | Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
 |---|---|---|
-| `Scan/State` | yes | `scanning`, then `idle` on a clean stop |
-| `Scan/Log` | no | one start-up line |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per host controller |
+| `Scan/State` | yes | `scanning`; `idle` on a stop; `error` (last will) on a death |
+| `Scan/Log` | no | one line per connect |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per host controller, cleared when it leaves sysfs and on stop |
 | `incoming/api` (via `apk_plugin_api`) | yes | the plugin's self-description, as every plugin |
 
 ## Runtime
 
 `Docker/docker-compose.yml`: service `bluetooth`, container `Plugin-BLUETOOTH`, extends
-`plugin-host` from `DISCOVERY.Engine/Docker/plugin-base.yml`, host network, `NET_ADMIN` +
-`NET_RAW`, D-Bus system socket mounted read-only, profiles `baremetal` and `discovery`, command
+`plugin-host` from `DISCOVERY.Engine/Docker/plugin-base.yml`, host network, no capabilities
+(the base's `cap_drop: [ALL]`) and no D-Bus socket, profiles `baremetal` and `discovery`, command
 `python3 /app/SRC/apkaudio_bluetooth.py`. Marked `x-apk-standalone`: the shared
 `apk-plugins:local` image has no `python3`, so it is **stand-alone** and the engine does not
 include it.

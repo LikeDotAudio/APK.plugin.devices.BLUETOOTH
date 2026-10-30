@@ -1,28 +1,27 @@
 # APK:plugin:BLUETOOTH
 
-Bluetooth & BLE BareMetal peripheral scanner, signal monitor, and GATT service inspector.
+Lists this host's Bluetooth **controllers** (`hci0`, `hci1`, …) on the MQTT bus. That is all it
+does today: it reads `/sys/class/bluetooth`, it does not talk to BlueZ or D-Bus, scan for
+peripherals or BLE advertisements, read GATT services, or take any command.
 
 | | |
 |---|---|
-| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profile `baremetal` |
-| **Entry point** | `apkaudio-bluetooth` daemon — connects to Linux BlueZ via D-Bus / HCI sockets and sweeps BLE advertisements & connected devices |
-| **Profile** | `baremetal`, `discovery` |
-| **Talks to** | the MQTT broker only (`APK.audio/System/Protocols/bluetooth/#`) and local BlueZ daemon |
-
-## How it is discovered
-
-The daemon reads Linux BlueZ DBus objects (`org.bluez`) on the system bus (`/var/run/dbus/system_bus_socket`), inspecting active adapters (`hci0`, `hci1`), scanned BLE beacons, and paired Bluetooth Classic/LE peripherals.
+| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; stand-alone (`x-apk-standalone`), not in the pod: the shared plugin image cannot run Python |
+| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth`) — every `APK_BT_SCAN_INTERVAL` seconds (default 5) lists `/sys/class/bluetooth/hci*` and reads each `address` |
+| **Talks to** | the MQTT broker only (`APK.audio/System/Protocols/bluetooth/#`) |
 
 ## On the bus
 
-| Topic | Retained | What |
+| Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
 |---|---|---|
-| `APK.audio/System/Protocols/bluetooth/Scan/State` | yes | `idle` / `scanning` / `error` |
-| `APK.audio/System/Protocols/bluetooth/Scan/Log` | no | Real-time scan log telemetry lines |
-| `APK.audio/System/Protocols/bluetooth/Device/<address>/<field>` | yes | Individual device attributes (`name`, `alias`, `rssi`, `services`, `connected`, `paired`) |
-| `APK.audio/System/Protocols/bluetooth/Device/<address>/Control/<verb>` | no | Control verbs: `Connect`, `Disconnect`, `Pair` |
-| `APK.audio/System/Protocols/bluetooth/Device/Rescan` | no | Command: trigger discovery sweep |
-| `APK.audio/System/Protocols/bluetooth/Device/Clear` | no | Command: flush stale device cache |
+| `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `error` from the last will when the process dies |
+| `Scan/Log` | no | one line on each connect |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | yes | one entry per controller; cleared when the controller leaves sysfs, and all cleared on stop |
+| `incoming/api` | yes | the plugin's self-description (via `apk_plugin_api`), as every plugin |
+
+It subscribes to nothing but its own `incoming/api` request.
+
+More: [Documentation/](Documentation/README.md).
 
 ---
 
