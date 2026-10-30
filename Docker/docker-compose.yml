@@ -3,12 +3,24 @@
 
 name: apk-audio
 
+# NOT IN THE POD YET (PLAN-3395.01): its command runs python3 /app/SRC/apkaudio_bluetooth.py,
+# and the shared apk-plugins:local image has neither python3 nor /app, so
+# including it would crash-loop Plugin-BLUETOOTH on every discovery node. Flip
+# this marker to the include-me one (see plugin-includes.sh), and add it to DISCOVERY.Engine's include: list, once the image runs it.
+x-apk-standalone: "the shared plugin image has no python3 and no /app/SRC to run it"
+
 services:
   bluetooth:
     extends:
       file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
       service: plugin-host
     container_name: Plugin-BLUETOOTH
+    # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
+    # these with docker inspect, so its purpose and endpoint panes keep no list.
+    labels:
+      audio.apk.purpose: "Bluetooth and BLE discovery, signal RSSI and GATT inspection"
+      audio.apk.purpose.what: "apkaudio_bluetooth.py on host networking with the host's D-Bus system socket, reading BlueZ adapters and devices and publishing them under APK.audio/System/Protocols/bluetooth."
+      audio.apk.purpose.why: "Bluetooth peripherals near the bench are otherwise invisible to the bus. Not in the pod yet: the shared plugin image cannot run a Python script."
     command: ["python3", "/app/SRC/apkaudio_bluetooth.py"]
     profiles: [baremetal, discovery]
     network_mode: "host"
@@ -24,8 +36,11 @@ services:
       APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-5}
 
 volumes:
+  # LOGGER STORAGE — owned by DATABASE.volume.Log-STORAGE, which binds it onto
+  # Documentation/LOGS and is up first in the pod. NOT `external:` (PLAN-3399.01),
+  # so this file's own `up` also works on a clean host: compose uses the volume
+  # if it exists and makes a plain one if it does not.
   apk-audio-logs:
     name: apk-audio-logs
-    external: true
   mac-lookup-cache:
     name: apk-audio-mac-lookup-cache
