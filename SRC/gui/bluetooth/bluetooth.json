@@ -1,0 +1,119 @@
+{
+  "Bluetooth_Adapter": {
+    "type": "OcaBin",
+    "id": "50.100.20.6",
+    "geometry": {
+      "anchor": "NSEW"
+    },
+    "behavior": {
+      "overflow_ns": "auto",
+      "overflow_ew": "auto",
+      "fluid_ew": true
+    },
+    "description": {
+      "En": "Bluetooth — ${name}",
+      "Fr": "Bluetooth — ${name}",
+      "De": "Bluetooth — ${name}",
+      "Es": "Bluetooth — ${name}"
+    },
+    "blocks": {
+      "Adapter": {
+        "type": "OcaBlock",
+        "description": {
+          "En": "Host controller",
+          "Fr": "Contrôleur hôte",
+          "De": "Host-Controller",
+          "Es": "Controlador anfitrión",
+          "show_label": true
+        },
+        "layout_columns": 2,
+        "layout": {
+          "pady": 4,
+          "sticky": "nsew"
+        },
+        "fields": {
+          "name": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Name",
+              "Fr": "Nom",
+              "De": "Name",
+              "Es": "Nombre"
+            },
+            "value_default": "---",
+            "device_state": "name",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "address": {
+            "type": "_TextInput",
+            "label": {
+              "En": "BD address",
+              "Fr": "Adresse BD",
+              "De": "BD-Adresse",
+              "Es": "Dirección BD"
+            },
+            "value_default": "---",
+            "device_state": "address",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "status": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Status",
+              "Fr": "État",
+              "De": "Status",
+              "Es": "Estado"
+            },
+            "value_default": "---",
+            "device_state": "status",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "device_class": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Class",
+              "Fr": "Classe",
+              "De": "Klasse",
+              "Es": "Clase"
+            },
+            "value_default": "---",
+            "device_state": "device_class",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "last_online": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Last online",
+              "Fr": "Vu en ligne",
+              "De": "Zuletzt online",
+              "Es": "Última vez en línea"
+            },
+            "value_default": "---",
+            "device_state": "last_online",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          }
+        }
+      }
+    }
+  }
+}

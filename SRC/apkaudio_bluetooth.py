@@ -5,12 +5,14 @@ Part of the APK.audio ecosystem — http://APK.audio — made by Anthony Kuzub
 MIT Licence. Free, for everyone, for ever.
 
 Lists this host's Bluetooth CONTROLLERS (/sys/class/bluetooth/hci*) and
-publishes each one to the APK.audio MQTT bus. It does not talk to BlueZ or
-D-Bus, scan for peripherals, read GATT or take any command:
+publishes each one to the APK.audio MQTT bus, with an adapter panel per
+controller the kernel answers for. It does not talk to BlueZ or D-Bus, scan for
+peripherals, read GATT or take any command:
     APK.audio/System/Protocols/bluetooth/Device/<hciN>/<field>   (NOT retained,
                                                                   restated every sweep)
     APK.audio/System/Protocols/bluetooth/Scan/State              (retained)
     APK.audio/System/Protocols/bluetooth/Scan/Log
+    APK.audio/System/Gui/Panels/bluetooth-<hciN>                 (retained while listed)
 
 APK_BT_ADAPTER picks the controllers: `*` (the default) or empty lists every
 hci* in sysfs; `hci0` or `hci0,hci2` lists only those.
@@ -46,6 +48,13 @@ TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
 TOKEN = "bluetooth"
 # Every field one controller owns.
 ADAPTER_FIELDS = ("name", "address", "status", "device_class", "last_online")
+
+
+# Where every device panel is retained — apk-plugin-runner's PANELS_TOPIC_ROOT
+# and the shell's OS.PANELS_TOPIC_ROOT say the same (LOOSE-device-panel-gaps).
+PANELS_TOPIC_ROOT = "APK.audio/System/Gui/Panels"
+GUI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui")
+DEVICE_CONTROL_LEAF = "Control"
 
 
 def adapter_filter(value):
@@ -165,11 +174,148 @@ def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
                 adapters.append({"adapter": entry, "address": addr, "up": up})
     return adapters
 
+# ── The adapter view: each controller presents its own panel ───────────────
+# The Rust plugins get this from apk-plugin-runner (`panels = [...]`); this one
+# is Python, so it does the same thing here in the runner's document shape:
+# gui/manifest.json + gui/bluetooth/bluetooth.json, bound per controller and
+# kept RETAINED at Gui/Panels/bluetooth-<hciN> while HCIGETDEVINFO answers for
+# the controller (up or down — `status` says which). Gone from sysfs, the
+# kernel not answering, or the plugin stopped: the panel is emptied.
+
+def placement_of(tree):
+    """`7_Device_Consoles` -> `Device_Consoles` (the runner's rule)."""
+    n, sep, rest = tree.partition("_")
+    return rest if sep and n.isdigit() else tree
+
+
+def load_panel_template(gui_dir=GUI_DIR, family=TOKEN):
+    """(placement, body) from gui/, or None when there is no usable template.
+
+    A broken template must not stop the sweep: it is logged and no panel is
+    presented, as in the runner.
+    """
+    try:
+        with open(os.path.join(gui_dir, "manifest.json"), encoding="utf-8") as f:
+            entry = json.load(f)[family]
+        with open(os.path.join(gui_dir, family, f"{family}.json"), encoding="utf-8") as f:
+            body = json.load(f)
+    except (OSError, ValueError, KeyError) as e:
+        log.warning(f"no {family} panel template in {gui_dir} ({e}); no panel will be presented")
+        return None
+    return placement_of(entry.get("tree", "Instruments")), body
+
+
+def _substitute(node, marks):
+    if isinstance(node, str):
+        for mark, value in marks.items():
+            node = node.replace("${" + mark + "}", value)
+        return node
+    if isinstance(node, list):
+        return [_substitute(v, marks) for v in node]
+    if isinstance(node, dict):
+        return {k: _substitute(v, marks) for k, v in node.items()}
+    return node
+
+
+def _bind(node, base):
+    """`device_state` -> `<base>/<field>`, `device_control` -> `<base>/Control/<Verb>`."""
+    if isinstance(node, dict):
+        if isinstance(node.get("device_state"), str):
+            node["topic"] = f"{base}/{node['device_state']}"
+        if isinstance(node.get("device_control"), str):
+            node["topic"] = f"{base}/{DEVICE_CONTROL_LEAF}/{node['device_control']}"
+        for v in node.values():
+            _bind(v, base)
+    elif isinstance(node, list):
+        for v in node:
+            _bind(v, base)
+
+
+def panel_key(adapter):
+    return f"{TOKEN}-{adapter}"
+
+
+def panel_document(template, adapter):
+    """The runner's `{key, folder, device, source, placements}` for one controller."""
+    at, body = template
+    base = f"{TOPIC_DEVICE}/{adapter}"
+    key = panel_key(adapter)
+    name = f"Bluetooth Host Controller ({adapter})"
+    marks = {"model": "HCI Controller", "name": name, "family": TOKEN,
+             "slug": key, "resource": base}
+    content = _substitute(body, marks)
+    _bind(content, base)
+    return {
+        "key": key,
+        "folder": f"{adapter}_{TOKEN}",
+        "device": {"type": TOKEN, "model": "HCI Controller", "resource": base,
+                   "write_topic": f"{base}/{DEVICE_CONTROL_LEAF}", "serial": None},
+        "source": f"plugin:{TOKEN}",
+        "placements": [{"at": at, "frames": [{"path": f"{TOKEN}.json", "content": content}]}],
+    }
+
+
+class Panels:
+    """Which panels this process holds on the broker, so only changes are sent.
+
+    `inherited` is every retained panel of ours an earlier process left (read
+    back from Gui/Panels/+); the next sweep, which sees every controller at
+    once, empties each one it did not present.
+    """
+
+    def __init__(self, template):
+        self.template = template
+        self.ledger = {}
+        self.inherited = set()
+
+    def read_back(self, topic, payload):
+        key = topic[len(PANELS_TOPIC_ROOT) + 1:]
+        if not payload or key in self.ledger:
+            self.inherited.discard(key)
+            return
+        try:
+            source = json.loads(payload).get("source")
+        except (ValueError, AttributeError):
+            return
+        if source == f"plugin:{TOKEN}":
+            self.inherited.add(key)
+
+    def reconcile(self, up_adapters):
+        """[(topic, payload)] that bring the broker to exactly `up_adapters`' panels."""
+        out = []
+        wanted = {}
+        if self.template:
+            for adapter in up_adapters:
+                wanted[panel_key(adapter)] = json.dumps(
+                    panel_document(self.template, adapter), separators=(",", ":"), sort_keys=True)
+        for key, text in wanted.items():
+            if self.ledger.get(key) != text:
+                out.append((f"{PANELS_TOPIC_ROOT}/{key}", text))
+            self.ledger[key] = text
+            self.inherited.discard(key)
+        for key in sorted((set(self.ledger) - set(wanted)) | self.inherited):
+            out.append((f"{PANELS_TOPIC_ROOT}/{key}", ""))
+            self.ledger.pop(key, None)
+        self.inherited.clear()
+        return out
+
+    def restate(self):
+        """Every held panel again — after a reconnect the broker may have lost them."""
+        return [(f"{PANELS_TOPIC_ROOT}/{k}", t) for k, t in sorted(self.ledger.items())]
+
+    def clear_all(self):
+        out = [(f"{PANELS_TOPIC_ROOT}/{k}", "") for k in sorted(self.ledger)]
+        self.ledger.clear()
+        return out
+
+
 def main():
     log.info("Starting apkaudio-bluetooth BareMetal discovery daemon...")
     wanted = adapter_filter(BT_ADAPTER)
     adapters = discover_sysfs_adapters(wanted)
     log.info(f"Detected Bluetooth adapters in sysfs (APK_BT_ADAPTER={BT_ADAPTER!r}): {adapters}")
+
+    panels = Panels(load_panel_template())
 
     plugin_api = _load_plugin_api()
     api = None
@@ -198,11 +344,19 @@ def main():
         # Device/ is left by an older build or a killed one. The broker replays
         # it to this subscription and on_message clears it.
         client.subscribe(f"{TOPIC_DEVICE}/+/+", qos=1)
+        # Panels an earlier process left (a kill cannot empty them) are read
+        # back and emptied by the next sweep unless a controller claims them.
+        client.subscribe(f"{PANELS_TOPIC_ROOT}/+", qos=1)
+        for topic, text in panels.restate():
+            client.publish(topic, text, qos=1, retain=True)
         if api:
             api.attach(client)
             api.publish(client, **api_fields())
 
     def on_message(client, userdata, message):
+        if message.topic.startswith(f"{PANELS_TOPIC_ROOT}/"):
+            panels.read_back(message.topic, message.payload.decode("utf-8", "replace"))
+            return
         if is_stale_retained(message):
             log.info(f"clearing stale retained {message.topic}")
             client.publish(message.topic, b"", qos=1, retain=True)
@@ -236,7 +390,7 @@ def main():
 
     try:
         while True:
-            sweep(client, wanted)
+            sweep(client, wanted, panels)
             time.sleep(SCAN_INTERVAL)
     except (KeyboardInterrupt, SystemExit):
         log.info("Stopping Bluetooth discovery daemon.")
@@ -244,6 +398,8 @@ def main():
         if client:
             # Controller fields were never retained, so they simply stop
             # arriving; only the retained state needs saying.
+            for topic, text in panels.clear_all():
+                client.publish(topic, text, qos=1, retain=True)
             client.publish(TOPIC_SCAN_STATE, "idle", qos=1, retain=True).wait_for_publish(timeout=2)
             client.disconnect()
             client.loop_stop()
@@ -255,13 +411,21 @@ def is_stale_retained(message):
             and message.topic.startswith(f"{TOPIC_DEVICE}/"))
 
 
-def sweep(client, wanted=None):
+def sweep(client, wanted=None, panels=None):
     """Restate every wanted controller sysfs lists now (unretained).
 
     A controller that leaves sysfs is simply not restated: there is nothing
-    retained to clear. Returns the set of controller names published.
+    retained to clear but its panel, which `panels` empties along with the
+    panel of any controller the kernel no longer answers for. Returns the set of
+    controller names published.
     """
     adapters = discover_sysfs_adapters(wanted)
+    if client and panels is not None:
+        # Up OR down: the kernel answered for it, so the controller is there
+        # and its status is a fact worth showing. Unknown (the ioctl failed)
+        # is unverified and gets no panel.
+        for topic, text in panels.reconcile([ad["adapter"] for ad in adapters if ad["up"] is not None]):
+            client.publish(topic, text, qos=1, retain=True)
     if client:
         for ad in adapters:
             key = ad["adapter"]

@@ -1,8 +1,9 @@
 # APK:plugin:BLUETOOTH
 
 Lists this host's Bluetooth **controllers** (`hci0`, `hci1`, …) on the MQTT bus. That is all it
-does today: it reads `/sys/class/bluetooth`, it does not talk to BlueZ or D-Bus, scan for
-peripherals or BLE advertisements, read GATT services, or take any command.
+does today, plus one adapter panel per controller: it reads `/sys/class/bluetooth`, it does
+not talk to BlueZ or D-Bus, scan for peripherals or BLE advertisements, read GATT services, or
+take any command.
 
 | | |
 |---|---|
@@ -18,8 +19,9 @@ peripherals or BLE advertisements, read GATT services, or take any command.
 | `Scan/Log` | no | one line on each connect |
 | `Device/<hciN>/{name,address,status,device_class,last_online}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` only while up; one entry per controller `APK_BT_ADAPTER` selects (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
 | `incoming/api` | yes | the plugin's self-description (via `apk_plugin_api`), as every plugin |
+| `APK.audio/System/Gui/Panels/bluetooth-<hciN>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept while the kernel answers for the controller (up or down), emptied when it goes and on stop |
 
-It subscribes to its own `incoming/api` request and to `Device/+/+`, only to clear stale retained fields.
+It subscribes to its own `incoming/api` request, to `Device/+/+` only to clear stale retained fields, and to `APK.audio/System/Gui/Panels/+` only to empty adapter panels a killed process left. Test: `python3 SRC/apkaudio_bluetooth_panels_test.py`.
 
 More: [Documentation/](Documentation/README.md).
 

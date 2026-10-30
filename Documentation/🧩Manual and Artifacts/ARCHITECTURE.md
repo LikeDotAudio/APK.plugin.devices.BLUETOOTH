@@ -37,9 +37,14 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
    NOT retained, `Device/<hciN>/name`, `address` (left out while unknown, never empty), `status` (`up` / `down`
    from `HCI_UP`, `unknown` when the ioctl failed), `device_class` (`HCI Controller`),
    `last_online` (only while up); a controller gone from sysfs is simply not restated, so
-   neither a removal, a stop nor a `kill -9` leaves a field behind.
+   neither a removal, a stop nor a `kill -9` leaves a field behind. The same sweep keeps the
+   adapter view: `Panels.reconcile` binds `gui/bluetooth/bluetooth.json` (placement from
+   `gui/manifest.json`, the runner's document shape) to every controller the kernel answered
+   for (up or down) and publishes it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<hciN>`
+   only when it changed; a controller gone or unanswered has its panel emptied. Panels of ours
+   read back on `Gui/Panels/+` that no controller claims (left by a kill) are emptied too.
 5. `SIGTERM` (`docker stop`, turned into `SystemExit`) or `KeyboardInterrupt`: every published
-   `Scan/State = idle`, awaited, disconnect.
+   panel emptied, `Scan/State = idle`, awaited, disconnect.
 
 ## On the bus (what the code publishes)
 
@@ -49,6 +54,7 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 | `Scan/Log` | no | one line per connect |
 | `Device/<hciN>/{name,address,status,device_class,last_online}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
 | `incoming/api` (via `apk_plugin_api`) | yes | the plugin's self-description, as every plugin |
+| `APK.audio/System/Gui/Panels/bluetooth-<hciN>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; emptied when the controller goes and on stop |
 
 ## Runtime
 
