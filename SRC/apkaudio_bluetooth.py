@@ -28,6 +28,8 @@ import time
 import json
 import logging
 import signal
+import socket
+import struct
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("apkaudio-bluetooth")
@@ -76,10 +78,46 @@ def _load_plugin_api():
         log.warning(f"apk_plugin_api not found ({e}); no incoming/api document will be published")
         return None
 
+# HCIGETDEVINFO = _IOR('H', 211, int): the kernel's own answer for one
+# controller, struct hci_dev_info { u16 dev_id; char name[8]; bdaddr_t bdaddr;
+# ... }. sysfs has no `address` file for hci* on current kernels, so this is
+# where the controller's identity is read. It needs no capability (the base's
+# cap_drop: [ALL] stays) but does need the host's network namespace, which the
+# recipe already has (network_mode: host). Wire constants, not tunables.
+HCIGETDEVINFO = 0x800448D3
+HCI_DEV_INFO_SIZE = 92
+NO_ADDRESS = "00:00:00:00:00:00"
+
+
+def hci_address(dev_id):
+    """The controller's BD address from HCIGETDEVINFO, or "" when it is unknown.
+
+    A controller that never came up reports 00:00:00:00:00:00: that is "not
+    known", not an address, so it is "" too. Any failure (no AF_BLUETOOTH, a
+    container outside the host netns, a controller that just left) is "".
+    """
+    try:
+        import fcntl
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as s:
+            buf = bytearray(struct.pack("<H", dev_id) + bytes(HCI_DEV_INFO_SIZE - 2))
+            fcntl.ioctl(s, HCIGETDEVINFO, buf)
+    except (OSError, AttributeError, ValueError):
+        return ""
+    return bdaddr_text(bytes(buf[10:16]))
+
+
+def bdaddr_text(raw):
+    """bdaddr_t (6 bytes, little-endian) as AA:BB:CC:DD:EE:FF; "" for all-zero."""
+    text = ":".join(f"{b:02X}" for b in reversed(raw))
+    return "" if text == NO_ADDRESS else text
+
+
 def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
     """Inspect /sys/class/bluetooth for adapters on Linux.
 
     `wanted` is `adapter_filter(APK_BT_ADAPTER)`: None lists every hci*.
+    The address comes from a sysfs `address` file when a kernel has one, else
+    from HCIGETDEVINFO; "" when neither knows it (the field is then left out).
     """
     adapters = []
     if os.path.exists(base):
@@ -93,6 +131,10 @@ def discover_sysfs_adapters(wanted=None, base="/sys/class/bluetooth"):
                             addr = f.read().strip()
                     except Exception:
                         pass
+                if addr.upper() == NO_ADDRESS:
+                    addr = ""
+                if not addr and entry[3:].isdigit():
+                    addr = hci_address(int(entry[3:]))
                 adapters.append({"adapter": entry, "address": addr})
     return adapters
 
@@ -197,7 +239,10 @@ def sweep(client, wanted=None):
         for ad in adapters:
             key = ad["adapter"]
             client.publish(f"{TOPIC_DEVICE}/{key}/name", f"Bluetooth Host Controller ({key})")
-            client.publish(f"{TOPIC_DEVICE}/{key}/address", ad["address"])
+            # Unknown is left out, never published empty: an empty payload
+            # on the bus reads as "cleared", and an all-zero one as an identity.
+            if ad["address"]:
+                client.publish(f"{TOPIC_DEVICE}/{key}/address", ad["address"])
             client.publish(f"{TOPIC_DEVICE}/{key}/status", "online")
             client.publish(f"{TOPIC_DEVICE}/{key}/device_class", "HCI Controller")
             client.publish(f"{TOPIC_DEVICE}/{key}/last_online", time.strftime("%Y-%m-%d %H:%M:%S"))

@@ -19,7 +19,10 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 ## Flow
 
 1. `discover_sysfs_adapters` lists `/sys/class/bluetooth/hci*` — narrowed to the names in
-   `APK_BT_ADAPTER` (`adapter_filter`; `*` or empty = all, the default) — and reads each `address`.
+   `APK_BT_ADAPTER` (`adapter_filter`; `*` or empty = all, the default) — and reads each controller's address:
+   a sysfs `address` file where the kernel has one, else the `HCIGETDEVINFO` ioctl on an HCI
+   socket (`hci_address`, read-only, no capability). `00:00:00:00:00:00` (a controller that
+   never came up) counts as unknown.
 2. `_load_plugin_api` imports `apk_plugin_api` from `APK_PLUGIN_API_PATH`, else from
    `../../../DISCOVERY.Engine/SRC/RUNNER/python` beside the script; without it, no API document.
 3. Connect to `MQTT_HOST:MQTT_PORT` with `paho-mqtt` (username/password from
@@ -30,7 +33,7 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
    older build or a killed one) is cleared with an empty retained payload (`is_stale_retained`).
    The last will is `Scan/State = error` (retained).
 4. Every `APK_BT_SCAN_INTERVAL` seconds (default 5) `sweep` re-lists the adapters and publishes,
-   NOT retained, `Device/<hciN>/name`, `address`, `status` (`online`), `device_class`
+   NOT retained, `Device/<hciN>/name`, `address` (left out while unknown, never empty), `status` (`online`), `device_class`
    (`HCI Controller`), `last_online`; a controller gone from sysfs is simply not restated, so
    neither a removal, a stop nor a `kill -9` leaves a field behind.
 5. `SIGTERM` (`docker stop`, turned into `SystemExit`) or `KeyboardInterrupt`: every published

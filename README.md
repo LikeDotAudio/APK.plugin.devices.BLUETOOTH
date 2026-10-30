@@ -7,7 +7,7 @@ peripherals or BLE advertisements, read GATT services, or take any command.
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; stand-alone (`x-apk-standalone`), not in the pod: the shared plugin image cannot run Python |
-| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth`) — every `APK_BT_SCAN_INTERVAL` seconds (default 5) lists `/sys/class/bluetooth/hci*` and reads each `address` |
+| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth`) — every `APK_BT_SCAN_INTERVAL` seconds (default 5) lists `/sys/class/bluetooth/hci*` and reads each address (sysfs, else the `HCIGETDEVINFO` ioctl; left out while unknown) |
 | **Talks to** | the MQTT broker only (`APK.audio/System/Protocols/bluetooth/#`) |
 
 ## On the bus

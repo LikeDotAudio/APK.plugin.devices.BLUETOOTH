@@ -25,7 +25,8 @@ services:
     profiles: [baremetal, discovery]
     network_mode: "host"
     # NO cap_add AND NO D-Bus SOCKET (LOOSE-bluetooth-readme-truth): the script
-    # reads sysfs files and opens no socket but the broker's, so it keeps the
+    # reads sysfs files and asks the kernel HCIGETDEVINFO for each address (an
+    # HCI socket ioctl that needs no capability, only the host netns), so it keeps the
     # base's cap_drop: [ALL]. Give them back with the code that would use them.
     environment:
       MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
