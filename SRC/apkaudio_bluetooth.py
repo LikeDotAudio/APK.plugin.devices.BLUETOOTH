@@ -30,6 +30,29 @@ TOPIC_ROOT = "APK.audio/System/Protocols/bluetooth"
 TOPIC_DEVICE = f"{TOPIC_ROOT}/Device"
 TOPIC_SCAN_STATE = f"{TOPIC_ROOT}/Scan/State"
 TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
+TOKEN = "bluetooth"
+PLUGIN_VERSION = "0.1.0"
+
+
+def _load_plugin_api():
+    """`apk_plugin_api`, the shared Python half of `incoming/api` (PLAN-3402.01).
+
+    The same document every Rust plugin publishes through apk-plugin-runner, so
+    GET /plugins on the node lists this plugin too. Looked for at
+    APK_PLUGIN_API_PATH, then in the source tree beside this file. Not found is
+    a warning, not a crash: the API describes the scanner, it is not the scan.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.environ.get("APK_PLUGIN_API_PATH"),
+                 os.path.join(here, "..", "..", "..", "DISCOVERY.Engine", "SRC", "RUNNER", "python")):
+        if path and os.path.isdir(path) and path not in sys.path:
+            sys.path.insert(0, path)
+    try:
+        import apk_plugin_api
+        return apk_plugin_api
+    except ImportError as e:
+        log.warning(f"apk_plugin_api not found ({e}); no incoming/api document will be published")
+        return None
 
 def discover_sysfs_adapters():
     """Inspect /sys/class/bluetooth for adapters on Linux."""
@@ -54,9 +77,42 @@ def main():
     adapters = discover_sysfs_adapters()
     log.info(f"Detected Bluetooth adapters in sysfs: {adapters}")
 
+    plugin_api = _load_plugin_api()
+    api = None
+    if plugin_api:
+        api = plugin_api.PluginApi(
+            TOKEN,
+            config={"adapter": BT_ADAPTER, "scan_interval_s": SCAN_INTERVAL},
+            config_source="environment",
+            broker_host=MQTT_HOST,
+            broker_port=MQTT_PORT,
+            authenticated=bool(os.environ.get("APK_MQTT_USERNAME")),
+            plugin_crate="apkaudio-bluetooth",
+            plugin_version=PLUGIN_VERSION,
+        )
+
+    def api_fields():
+        return {"agents": ["sysfs_scan"], "presence_online": len(discover_sysfs_adapters())}
+
+    def on_connect(client, userdata, flags, rc, *rest):
+        # EVERY connect: the subscription does not survive a clean session,
+        # and the broker may have lost the retained document.
+        if api:
+            api.attach(client)
+            api.publish(client, **api_fields())
+
+    def on_message(client, userdata, message):
+        if api:
+            api.handle(message, **api_fields())
+
     try:
         import paho.mqtt.client as mqtt
         client = mqtt.Client(client_id="apkaudio-bluetooth")
+        user = os.environ.get("APK_MQTT_USERNAME")
+        if user:
+            client.username_pw_set(user, os.environ.get("APK_MQTT_PASSWORD") or None)
+        client.on_connect = on_connect
+        client.on_message = on_message
         client.connect(MQTT_HOST, MQTT_PORT, 60)
         client.loop_start()
         log.info(f"Connected to MQTT broker at {MQTT_HOST}:{MQTT_PORT}")
