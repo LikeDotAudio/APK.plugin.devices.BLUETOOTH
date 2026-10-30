@@ -12,3 +12,7 @@ The documentation for `PLUGIN.BLUETOOTH`, in the same lanes as the APK.audio mon
 | [🛣Roadmap](%F0%9F%9B%A3Roadmap/INDEX.md) | 0 | Plans are not kept here: every plan is a card in the APK.audio monorepo's `Documentation/🛣Roadmap/roadmap.htm`. |
 | [💡Notes and Ideas](%F0%9F%92%A1Notes%20and%20Ideas/INDEX.md) | 0 | Loose notes and ideas not yet filed. |
 <!-- /wiki:lanes -->
+
+<!-- wiki:smoke -->
+**Smoke test** — ❌ FAIL 1/2 since 2026-10-30 16:00 EDT — [results](%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+<!-- /wiki:smoke -->
