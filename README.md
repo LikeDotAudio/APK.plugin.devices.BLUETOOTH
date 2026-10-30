@@ -7,8 +7,8 @@ take any command.
 
 | | |
 |---|---|
-| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; stand-alone (`x-apk-standalone`), not in the pod: the shared plugin image cannot run Python |
-| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth`) — every `APK_BT_SCAN_INTERVAL` seconds (default 5) lists `/sys/class/bluetooth/hci*` and reads each address (sysfs, else the `HCIGETDEVINFO` ioctl; left out while unknown) |
+| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; in the pod (`x-apk-plugin: true`, include:d by `DISCOVERY.Engine`), extending `plugin-host-python` — image `apk-plugins-python:local` from `DISCOVERY.Engine/Docker/Dockerfile.python` |
+| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth` 0.2.0) on `apk_plugin_runner`, the Python twin of the runner crate — every `scan_interval_s` seconds (`SRC/config.ini`, default 5; `APK_BT_SCAN_INTERVAL` over it) lists `/sys/class/bluetooth/hci*` and reads each address (sysfs, else the `HCIGETDEVINFO` ioctl; left out while unknown) |
 | **Talks to** | the MQTT broker only (`APK.audio/System/Protocols/bluetooth/#`) |
 
 ## On the bus
@@ -17,11 +17,15 @@ take any command.
 |---|---|---|
 | `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `error` from the last will when the process dies |
 | `Scan/Log` | no | one line on each connect |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` only while up; one entry per controller `APK_BT_ADAPTER` selects (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
-| `incoming/api` | yes | the plugin's self-description (via `apk_plugin_api`), as every plugin |
+| `Device/<hciN>/{name,address,status,device_class,last_online}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` only while up; one entry per controller `adapter` selects (`SRC/config.ini`, `APK_BT_ADAPTER` over it) (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
+| `config`, `status`, `host` | yes | the runner's: `[bluetooth]` as loaded (environment laid over), `online`, the machine |
+| `incoming/state`, `incoming/detail`, `Agent/*` | yes | `listening` on connect and every 30 s; `unavailable` is the runner session's last will; `under_test` while withdrawn |
+| `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`), answered by the runner on `outgoing/selftest` + `outgoing/selftest_run` |
+| `incoming/telemetry` | no | the runner's 15 s tick (uptime, pid, last tick age) |
+| `incoming/api` | yes | the plugin's self-description, as every plugin |
 | `APK.audio/System/Gui/Panels/bluetooth-<hciN>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept while the kernel answers for the controller (up or down), emptied when it goes and on stop |
 
-It subscribes to its own `incoming/api` request, to `Device/+/+` only to clear stale retained fields, and to `APK.audio/System/Gui/Panels/+` only to empty adapter panels a killed process left. Test: `python3 SRC/apkaudio_bluetooth_panels_test.py`.
+The runner subscribes to its own `outgoing/#` (self test, `api_get`); the agent to `Device/+/+` only to clear stale retained fields, and to `APK.audio/System/Gui/Panels/+` only to empty adapter panels a killed process left. Test: `python3 SRC/apkaudio_bluetooth_panels_test.py`; the self test over the bus: publish `engaged` (retained) to `outgoing/selftest`, then `all` to `outgoing/selftest_run`.
 
 More: [Documentation/](Documentation/README.md).
 

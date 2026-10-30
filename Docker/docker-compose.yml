@@ -3,25 +3,26 @@
 
 name: apk-audio
 
-# NOT IN THE POD YET (PLAN-3395.01): its command runs python3 /app/SRC/apkaudio_bluetooth.py,
-# and the shared apk-plugins:local image has neither python3 nor /app, so
-# including it would crash-loop Plugin-BLUETOOTH on every discovery node. Flip
-# this marker to the include-me one (see plugin-includes.sh), and add it to DISCOVERY.Engine's include: list, once the image runs it.
-x-apk-standalone: "the shared plugin image has no python3 and no /app/SRC to run it"
+# IN THE POD (LOOSE-bluetooth-no-runtime): DISCOVERY.Engine's compose file
+# include:s this one, on the Python plugin image apk-plugins-python:local
+# (DISCOVERY.Engine/Docker/Dockerfile.python), which carries python3, paho and
+# apk_plugin_runner — the Python twin of the runner the Rust plugins link.
+x-apk-plugin: true
 
 services:
   bluetooth:
     extends:
       file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
-      service: plugin-host
+      service: plugin-host-python
     container_name: Plugin-BLUETOOTH
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
       audio.apk.purpose: "Bluetooth host controllers listed on the bus"
-      audio.apk.purpose.what: "apkaudio_bluetooth.py reading /sys/class/bluetooth/hci* every APK_BT_SCAN_INTERVAL seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<hciN>. No BlueZ, no D-Bus, no peripheral scan, no commands."
-      audio.apk.purpose.why: "Bluetooth peripherals near the bench are otherwise invisible to the bus. Not in the pod yet: the shared plugin image cannot run a Python script."
-    command: ["python3", "/app/SRC/apkaudio_bluetooth.py"]
+      audio.apk.purpose.what: "apkaudio_bluetooth.py on apk_plugin_runner (apk-plugins-python:local) reading /sys/class/bluetooth/hci* every scan_interval_s seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<hciN>. No BlueZ, no D-Bus, no peripheral scan, no commands."
+      audio.apk.purpose.why: "Bluetooth controllers on the bench are otherwise invisible to the bus."
+    # The image mirrors the checkout under /src (Dockerfile.python).
+    command: ["python3", "/src/PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py"]
     profiles: [baremetal, discovery]
     network_mode: "host"
     # NO cap_add AND NO D-Bus SOCKET (LOOSE-bluetooth-readme-truth): the script
@@ -29,10 +30,11 @@ services:
     # HCI socket ioctl that needs no capability, only the host netns), so it keeps the
     # base's cap_drop: [ALL]. Give them back with the code that would use them.
     environment:
-      MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
-      MQTT_PORT: ${MQTT_PORT:-1883}
-      APK_BT_ADAPTER: ${APK_BT_ADAPTER:-*}  # * = every hci*; or hci0,hci1
-      APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-5}
+      # The broker comes from the base (APK_BAREMETAL_MQTT_HOST, as every
+      # plugin). The two below are laid over SRC/config.ini's [bluetooth] only
+      # when set; blank, the file's adapter = * and scan_interval_s = 5 stand.
+      APK_BT_ADAPTER: ${APK_BT_ADAPTER:-}  # * = every hci*; or hci0,hci1
+      APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-}
 
 volumes:
   # LOGGER STORAGE — owned by DATABASE.volume.Log-STORAGE, which binds it onto

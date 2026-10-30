@@ -14,8 +14,16 @@ peripherals, read GATT or take any command:
     APK.audio/System/Protocols/bluetooth/Scan/Log
     APK.audio/System/Gui/Panels/bluetooth-<hciN>                 (retained while listed)
 
-APK_BT_ADAPTER picks the controllers: `*` (the default) or empty lists every
-hci* in sysfs; `hci0` or `hci0,hci2` lists only those.
+`adapter` in config.ini ([bluetooth], APK_BT_ADAPTER over it) picks the
+controllers: `*` (the default) or empty lists every hci* in sysfs; `hci0` or
+`hci0,hci2` lists only those. `scan_interval_s` (APK_BT_SCAN_INTERVAL) paces it.
+
+ON apk_plugin_runner (LOOSE-bluetooth-no-runtime): the Python twin of
+apk-plugin-runner owns the plugin-level half — `bluetooth/config` and
+`/status` retained, `incoming/state = unavailable` as the last will,
+`incoming/telemetry`, the self test (`self_test` below), `incoming/api`, the
+health file and the stall watchdog this agent's `tick()` arms. Runs in
+apk-plugins-python:local (DISCOVERY.Engine/Docker/Dockerfile.python).
 
 UNREACHABLE IS DEAD: controller fields are restated every sweep and never
 retained, so a controller that leaves sysfs, a stop, AND a kill -9 all leave
@@ -29,23 +37,24 @@ import sys
 import time
 import json
 import logging
-import signal
 import socket
 import struct
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("apkaudio-bluetooth")
 
-MQTT_HOST = os.environ.get("MQTT_HOST", "127.0.0.1")
-MQTT_PORT = int(os.environ.get("MQTT_PORT", 1883))
-BT_ADAPTER = os.environ.get("APK_BT_ADAPTER", "*")
-SCAN_INTERVAL = int(os.environ.get("APK_BT_SCAN_INTERVAL", 5))
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_INI = os.path.join(HERE, "config.ini")
 
 TOPIC_ROOT = "APK.audio/System/Protocols/bluetooth"
 TOPIC_DEVICE = f"{TOPIC_ROOT}/Device"
 TOPIC_SCAN_STATE = f"{TOPIC_ROOT}/Scan/State"
 TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
 TOKEN = "bluetooth"
+PLUGIN_CRATE = "apkaudio-bluetooth"
+PLUGIN_VERSION = "0.2.0"
+# How often the agent state is restated (the Rust template's restate_s).
+RESTATE_S = 30
 # Every field one controller owns.
 ADAPTER_FIELDS = ("name", "address", "status", "device_class", "last_online")
 
@@ -58,34 +67,60 @@ DEVICE_CONTROL_LEAF = "Control"
 
 
 def adapter_filter(value):
-    """`APK_BT_ADAPTER` as a set of controller names, or None for "all".
+    """`adapter` as a set of controller names, or None for "all".
 
     `*` or empty means every hci* sysfs lists; otherwise a comma-separated list.
     """
     names = {n.strip() for n in (value or "").split(",") if n.strip()}
     return None if not names or "*" in names else names
-PLUGIN_VERSION = "0.1.0"
 
 
-def _load_plugin_api():
-    """`apk_plugin_api`, the shared Python half of `incoming/api` (PLAN-3402.01).
+def _load_runner():
+    """`apk_plugin_runner`, the Python twin of apk-plugin-runner (LOOSE-bluetooth-no-runtime).
 
-    The same document every Rust plugin publishes through apk-plugin-runner, so
-    GET /plugins on the node lists this plugin too. Looked for at
-    APK_PLUGIN_API_PATH, then in the source tree beside this file. Not found is
-    a warning, not a crash: the API describes the scanner, it is not the scan.
+    On PYTHONPATH in apk-plugins-python:local; on the bench it is found from
+    this file's own path (APK_PLUGIN_RUNNER_PATH first). REQUIRED, unlike the
+    old optional API helper: the runner publishes the config, the will, the
+    self test and incoming/api, and a plugin without them is not a plugin.
     """
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (os.environ.get("APK_PLUGIN_API_PATH"),
-                 os.path.join(here, "..", "..", "..", "DISCOVERY.Engine", "SRC", "RUNNER", "python")):
+    for path in (os.environ.get("APK_PLUGIN_RUNNER_PATH"),
+                 os.path.join(HERE, "..", "..", "..", "DISCOVERY.Engine", "SRC", "RUNNER", "python")):
         if path and os.path.isdir(path) and path not in sys.path:
             sys.path.insert(0, path)
+    import apk_plugin_runner
+    return apk_plugin_runner
+
+
+runner = _load_runner()
+
+
+def overlay_environment(config):
+    """APK_BT_ADAPTER / APK_BT_SCAN_INTERVAL over `[bluetooth]`, when set and not blank.
+
+    Laid over BEFORE the runner publishes, so `bluetooth/config` and
+    incoming/api say what this process scans with, not what the file said.
+    """
+    section = config.setdefault(TOKEN, {})
+    for variable, key in (("APK_BT_ADAPTER", "adapter"), ("APK_BT_SCAN_INTERVAL", "scan_interval_s")):
+        value = (os.environ.get(variable) or "").strip()
+        if value:
+            section[key] = value
+    return config
+
+
+def settings(config):
+    """(wanted, scan_interval_s) from `[bluetooth]`; a missing or bad key is named."""
+    section = config.get(TOKEN, {})
+    if "adapter" not in section:
+        raise ValueError("config.ini declares no adapter")
     try:
-        import apk_plugin_api
-        return apk_plugin_api
-    except ImportError as e:
-        log.warning(f"apk_plugin_api not found ({e}); no incoming/api document will be published")
-        return None
+        interval = int(section.get("scan_interval_s", ""))
+    except ValueError:
+        raise ValueError(f"scan_interval_s = {section.get('scan_interval_s')!r} is not whole seconds")
+    if interval <= 0:
+        raise ValueError("scan_interval_s must be at least 1 — 0 would sweep in a busy loop")
+    return adapter_filter(section["adapter"]), interval
+
 
 # HCIGETDEVINFO = _IOR('H', 211, int): the kernel's own answer for one
 # controller, struct hci_dev_info { u16 dev_id; char name[8]; bdaddr_t bdaddr;
@@ -309,37 +344,25 @@ class Panels:
         return out
 
 
-def main():
-    log.info("Starting apkaudio-bluetooth BareMetal discovery daemon...")
-    wanted = adapter_filter(BT_ADAPTER)
-    adapters = discover_sysfs_adapters(wanted)
-    log.info(f"Detected Bluetooth adapters in sysfs (APK_BT_ADAPTER={BT_ADAPTER!r}): {adapters}")
+def run_sysfs_scan(mqtt_host, mqtt_port):
+    """The agent: restate every wanted controller every scan_interval_s, for ever.
+
+    Its own session — the runner's carries `incoming/state`'s will and answers
+    the self test — whose last will is `Scan/State = error`; `idle` and the
+    emptied panels on a clean stop are the runner's stop hook. Ticks every
+    sweep, so a wedged sweep is a stall the runner exits on, not a container
+    that reads healthy and scans nothing.
+    """
+    wanted, interval = settings(runner.config())
+    log.info(f"Detected Bluetooth adapters in sysfs: {discover_sysfs_adapters(wanted)}")
 
     panels = Panels(load_panel_template())
 
-    plugin_api = _load_plugin_api()
-    api = None
-    if plugin_api:
-        api = plugin_api.PluginApi(
-            TOKEN,
-            config={"adapter": BT_ADAPTER, "scan_interval_s": SCAN_INTERVAL},
-            config_source="environment",
-            broker_host=MQTT_HOST,
-            broker_port=MQTT_PORT,
-            authenticated=bool(os.environ.get("APK_MQTT_USERNAME")),
-            plugin_crate="apkaudio-bluetooth",
-            plugin_version=PLUGIN_VERSION,
-        )
-
-    def api_fields():
-        return {"agents": ["sysfs_scan"], "presence_online": sum(1 for a in discover_sysfs_adapters(wanted) if a["up"])}
-
     def on_connect(client, userdata, flags, rc, *rest):
-        # EVERY connect: the subscription does not survive a clean session,
-        # and the broker may have lost the retained document.
         # `scanning` on every connect, after the will a reconnect re-arms.
         client.publish(TOPIC_SCAN_STATE, "scanning", qos=1, retain=True)
-        client.publish(TOPIC_SCAN_LOG, f"Bluetooth controller sweep active, every {SCAN_INTERVAL}s")
+        say_listening(client)
+        client.publish(TOPIC_SCAN_LOG, f"Bluetooth controller sweep active, every {interval}s")
         # Controller fields are never retained now; anything retained under
         # Device/ is left by an older build or a killed one. The broker replays
         # it to this subscription and on_message clears it.
@@ -349,9 +372,6 @@ def main():
         client.subscribe(f"{PANELS_TOPIC_ROOT}/+", qos=1)
         for topic, text in panels.restate():
             client.publish(topic, text, qos=1, retain=True)
-        if api:
-            api.attach(client)
-            api.publish(client, **api_fields())
 
     def on_message(client, userdata, message):
         if message.topic.startswith(f"{PANELS_TOPIC_ROOT}/"):
@@ -360,49 +380,87 @@ def main():
         if is_stale_retained(message):
             log.info(f"clearing stale retained {message.topic}")
             client.publish(message.topic, b"", qos=1, retain=True)
-            return
-        if api:
-            api.handle(message, **api_fields())
 
-    try:
-        import paho.mqtt.client as mqtt
-        client = mqtt.Client(client_id="apkaudio-bluetooth")
-        user = os.environ.get("APK_MQTT_USERNAME")
-        if user:
-            client.username_pw_set(user, os.environ.get("APK_MQTT_PASSWORD") or None)
-        # A process that dies cannot say it stopped: the broker says it for it.
-        client.will_set(TOPIC_SCAN_STATE, "error", qos=1, retain=True)
-        client.on_connect = on_connect
-        client.on_message = on_message
-        client.connect(MQTT_HOST, MQTT_PORT, 60)
-        client.loop_start()
-        log.info(f"Connected to MQTT broker at {MQTT_HOST}:{MQTT_PORT}")
-    except Exception as e:
-        log.warning(f"MQTT client not available or connection refused ({e}). Running in standalone mode.")
-        client = None
+    def say_listening(client):
+        # The agent state every plugin reports, over the runner's will
+        # (`unavailable`) a previous death left retained, and over the
+        # `under_test` a self-test release leaves until the agent says again.
+        for topic, text, retain in runner.agent_state_publications(
+                TOKEN, "listening", f"sysfs sweep of Bluetooth controllers every {interval}s"):
+            client.publish(topic, text, qos=1, retain=retain)
 
-    # `docker stop` sends SIGTERM, which Python does not turn into an exception
-    # by itself; without this the process died mid-sleep and left `scanning`
-    # and every controller's `online` retained for ever.
-    def on_term(signum, frame):
-        raise SystemExit(0)
-    signal.signal(signal.SIGTERM, on_term)
+    client = runner.agent_client(TOKEN, "scan")
+    # A process that dies cannot say it stopped: the broker says it for it.
+    client.will_set(TOPIC_SCAN_STATE, "error", qos=1, retain=True)
+    client.on_connect = on_connect
+    client.on_message = on_message
+    runner.start_agent_client(client)
 
-    try:
-        while True:
-            sweep(client, wanted, panels)
-            time.sleep(SCAN_INTERVAL)
-    except (KeyboardInterrupt, SystemExit):
-        log.info("Stopping Bluetooth discovery daemon.")
-    finally:
-        if client:
-            # Controller fields were never retained, so they simply stop
-            # arriving; only the retained state needs saying.
-            for topic, text in panels.clear_all():
-                client.publish(topic, text, qos=1, retain=True)
-            client.publish(TOPIC_SCAN_STATE, "idle", qos=1, retain=True).wait_for_publish(timeout=2)
-            client.disconnect()
-            client.loop_stop()
+    def say_stopped():
+        # Controller fields were never retained, so they simply stop arriving;
+        # only the retained state and the panels need saying.
+        for topic, text in panels.clear_all():
+            client.publish(topic, text, qos=1, retain=True)
+        client.publish(TOPIC_SCAN_STATE, "idle", qos=1, retain=True).wait_for_publish(timeout=1.5)
+        client.disconnect()
+    runner.at_stop(say_stopped)
+
+    restated = time.monotonic()
+    while True:
+        sweep(client, wanted, panels)
+        runner.tick()
+        if time.monotonic() - restated >= RESTATE_S:
+            say_listening(client)
+            restated = time.monotonic()
+        time.sleep(interval)
+
+
+def self_test(depth_word):
+    """The self test every plugin answers on `outgoing/selftest_run`."""
+    def run(depth):
+        report = runner.Report(TOKEN, depth)
+        report.record(runner.Check.of(
+            "config_ini_parses", "self", "adapter and scan_interval_s read from [bluetooth]",
+            lambda: settings(runner.ini_to_json(_read(CONFIG_INI)))))
+        report.record(runner.Check.of(
+            "adapter_filter_reads_a_list", "self", "`*` is every controller, ` hci0, hci1 ` two",
+            lambda: _expect(adapter_filter("*") is None and adapter_filter(" hci0, hci1 ") == {"hci0", "hci1"})))
+        # struct hci_dev_info for an UP controller at AA:BB:CC:DD:EE:FF.
+        frame = bytes(10) + bytes([0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA]) + struct.pack("<I", 1) + bytes(72)
+        report.record(runner.Check.of(
+            "hci_dev_info_decodes", "self", "address reversed out of bdaddr_t, HCI_UP read off flags",
+            lambda: _expect(parse_dev_info(frame) == ("AA:BB:CC:DD:EE:FF", True))))
+        report.record(runner.Check.of(
+            "panel_template_binds", "self", "gui/bluetooth/bluetooth.json binds to a controller",
+            lambda: _expect(panel_document(load_panel_template(), "hci0")["source"] == f"plugin:{TOKEN}")))
+        base = "/sys/class/bluetooth"
+        if os.path.isdir(base):
+            found = discover_sysfs_adapters(None, base)
+            report.record(runner.Check.pass_(
+                "sysfs_lists_controllers", "device",
+                ", ".join(f"{a['adapter']} {adapter_status(a['up'])}" for a in found)
+                or "no hci* — no controller on this host"))
+        else:
+            report.record(runner.Check.skipped("sysfs_lists_controllers", "device",
+                                               f"{base} does not exist on this host"))
+        return report
+    return runner.run_as_json(TOKEN, depth_word, run)
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _expect(condition):
+    if not condition:
+        raise AssertionError("not as expected")
+
+
+def main():
+    runner.main(token=TOKEN, config_ini=CONFIG_INI, self_test=self_test, run=[run_sysfs_scan],
+                plugin_crate=PLUGIN_CRATE, plugin_version=PLUGIN_VERSION,
+                config_overlay=overlay_environment)
 
 
 def is_stale_retained(message):
