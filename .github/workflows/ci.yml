@@ -13,12 +13,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: LikeDotAudio/APK.plugin.SDK
-          # Pinned to the release the Rust plugins name (audit 2026-10-30): a
+          # Pinned to an SDK release (audit 2026-10-30; the Rust plugins are on sdk-v0.7): a
           # change on the SDK's main must not change this gate without a commit
-          # here. Bump with them (apk_plugin_panels arrives at the next tag).
+          # here. apk_plugin_panels is in sdk-v0.7+; bump once a tag also carries
+          # contracts/python (none does up to sdk-v0.8, 2026-10-31).
           ref: sdk-v0.5
           path: .sdk
       - run: python3 -m pip install --quiet "paho-mqtt<3"
       # Both from the SDK checkout, never from a monorepo path (audit 2026-10-30).
-      # contracts/python is carried by the SDK from its next tag (handoff filed).
+      # contracts/python is in no SDK tag yet (up to sdk-v0.8; handoff filed).
       - run: APK_PLUGIN_RUNNER_PATH="$PWD/.sdk/runner/python" APK_CONTRACTS_PYTHON_PATH="$PWD/.sdk/contracts/python" python3 -m unittest discover -s SRC -p '*test*.py' -v

@@ -29,8 +29,9 @@ the broker; no URL of its own.
 ## Not automated
 
 * CI: `.github/workflows/ci.yml` is the Python twin's (no `cargo`): it runs `SRC/*test*.py`
-  against the SDK's `runner/python`, so it goes green only once the published SDK carries
-  `apk_plugin_runner.py` there.
+  against the SDK's `runner/python` and `contracts/python` checked out at `ref: sdk-v0.5`, so it
+  is red today: `sdk-v0.5` has no `apk_plugin_panels.py` (`sdk-v0.7` and `sdk-v0.8` have), and no
+  SDK tag up to `sdk-v0.8` carries `contracts/python` (checked 2026-10-31).
 * No registry, no image.
 
 ## Delivered from the 2026-10-30 audit
@@ -40,7 +41,7 @@ Part of the Python plugin image (`apk-plugins-python:local`, DISCOVERY.Engine) a
 - **Panel builder in the runner** — the plugin calls `runner.main(..., panels=[TOKEN])`: `apk_plugin_panels` (W02, the twin of `panels.rs`, held by `RUNNER/vectors/panels.json`) presents `Gui/Panels/bluetooth-<key>`; the plugin publishes a `model` leaf and `last_online = -1` while a controller is up (empty when unverified, so its panel empties). The local `placement_of`/`Panels` copy is gone (since e900693); verified by the 5 `AdapterPanel` tests driving the runner's own `Book`.
 - **Smoke: container stuck `created`** — diagnosed read-only: no start error in the daemon journal around 16:00 EDT and no restart count; a container left `created` with no start attempt is a compose `up` interrupted between create and start (a mass stop/recreate of the pod ran 15:50 EDT). No defect in this repository's code or compose: the container recreated at 20:53 EDT from the same compose is `running, healthy` (`docker inspect`), and `smoke.py` now reports the container check ✅. The remaining smoke ❌ is "commits not pushed" — needs owner (push).
 - **No path into DISCOVERY.Engine** — `_load_runner` / `_load_contracts` take the runner and contracts only from PYTHONPATH or `APK_PLUGIN_RUNNER_PATH` / `APK_CONTRACTS_PYTHON_PATH`; test `test_no_path_climbs_into_another_repository`. The in-image `/src/...` command path is Kept by design (PRINCIPLES.md).
-- **CI pinned** — `.github/workflows/ci.yml` checks out `APK.plugin.SDK` at `ref: sdk-v0.5`. Standalone CI needs the next SDK tag (it must carry `runner/python/apk_plugin_panels.py` and `contracts/python` — handoff to the root's `publish_sdk.py`; publishing: needs owner).
+- **CI pinned** — `.github/workflows/ci.yml` checks out `APK.plugin.SDK` at `ref: sdk-v0.5` (still, 2026-10-31). Standalone CI needs an SDK tag carrying both `runner/python/apk_plugin_panels.py` (in `sdk-v0.7`/`sdk-v0.8`) and `contracts/python` (in no tag yet, up to `sdk-v0.8`) — handoff to the root's `publish_sdk.py`; publishing: needs owner. Re-checked 2026-10-31: 12 tests pass against `sdk-v0.8`'s `runner/python` with the monorepo's `contracts/python`; with the tag alone they fail on `import apkaudio_contracts`.
 - **Topic roots from the runner + address test** — `TOPIC_ROOT = runner.module_topic(config, "bluetooth")`; `Addresses` tests: every leaf a sweep says is `{module_topic}/Device/<key>/<field>` with `field` in `ADAPTER_FIELDS`.
 - **Shared volumes included** — compose includes `plugin-volumes.yml`; `docker compose config` byte-identical.
 
