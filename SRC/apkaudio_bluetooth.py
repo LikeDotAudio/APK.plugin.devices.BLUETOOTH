@@ -54,10 +54,6 @@ log = logging.getLogger("apkaudio-bluetooth")
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_INI = os.path.join(HERE, "config.ini")
 
-TOPIC_ROOT = "APK.audio/System/Protocols/bluetooth"
-TOPIC_DEVICE = f"{TOPIC_ROOT}/Device"
-TOPIC_SCAN_STATE = f"{TOPIC_ROOT}/Scan/State"
-TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
 TOKEN = "bluetooth"
 PLUGIN_CRATE = "apkaudio-bluetooth"
 PLUGIN_VERSION = "0.2.0"
@@ -82,15 +78,16 @@ def adapter_filter(value):
 def _load_runner():
     """`apk_plugin_runner`, the Python twin of apk-plugin-runner (LOOSE-bluetooth-no-runtime).
 
-    On PYTHONPATH in apk-plugins-python:local; on the bench it is found from
-    this file's own path (APK_PLUGIN_RUNNER_PATH first). REQUIRED, unlike the
-    old optional API helper: the runner publishes the config, the will, the
-    self test and incoming/api, and a plugin without them is not a plugin.
+    FROM PYTHONPATH (apk-plugins-python:local sets it) or APK_PLUGIN_RUNNER_PATH
+    (the bench, CI) — never a path climbed out of this repository into
+    DISCOVERY.Engine's (audit 2026-10-30): cloned alone, that path is not there,
+    and a fallback that names another repo's layout is a coupling nobody sees.
+    REQUIRED: the runner publishes the config, the will, the self test and
+    incoming/api, and a plugin without them is not a plugin.
     """
-    for path in (os.environ.get("APK_PLUGIN_RUNNER_PATH"),
-                 os.path.join(HERE, "..", "..", "..", "DISCOVERY.Engine", "SRC", "RUNNER", "python")):
-        if path and os.path.isdir(path) and path not in sys.path:
-            sys.path.insert(0, path)
+    path = os.environ.get("APK_PLUGIN_RUNNER_PATH")
+    if path and os.path.isdir(path) and path not in sys.path:
+        sys.path.insert(0, path)
     import apk_plugin_runner
     return apk_plugin_runner
 
@@ -99,30 +96,32 @@ runner = _load_runner()
 
 
 def _load_contracts():
-    """`apkaudio_contracts` (contracts/python): on PYTHONPATH in
-    apk-plugins-python:local, found from this file's path on the bench."""
-    try:
-        import apkaudio_contracts  # noqa: F401
-    except ImportError:
-        for parent in _parents(HERE):
-            candidate = os.path.join(parent, "contracts", "python")
-            if os.path.isdir(os.path.join(candidate, "apkaudio_contracts")):
-                sys.path.insert(0, candidate)
-                break
+    """`apkaudio_contracts` (contracts/python): from PYTHONPATH
+    (apk-plugins-python:local) or APK_CONTRACTS_PYTHON_PATH — the same rule as
+    the runner, no climb through the checkout."""
+    path = os.environ.get("APK_CONTRACTS_PYTHON_PATH")
+    if path and os.path.isdir(path) and path not in sys.path:
+        sys.path.insert(0, path)
     from apkaudio_contracts import identity, segments
     return identity, segments
 
 
-def _parents(path):
-    while True:
-        parent = os.path.dirname(path)
-        if parent == path:
-            return
-        yield parent
-        path = parent
-
-
 identity, segments = _load_contracts()
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+# THE TOPIC ROOTS FROM THE RUNNER (audit 2026-10-30): `module_topic` reads the
+# `topic` key of this plugin's own config.ini (none here, so the runner's
+# default `APK.audio/System/Protocols/bluetooth`) — the same root the runner
+# publishes `config` / `status` / `incoming/*` under, never a second spelling.
+TOPIC_ROOT = runner.module_topic(runner.ini_to_json(_read(CONFIG_INI)), TOKEN)
+TOPIC_DEVICE = f"{TOPIC_ROOT}/Device"
+TOPIC_SCAN_STATE = f"{TOPIC_ROOT}/Scan/State"
+TOPIC_SCAN_LOG = f"{TOPIC_ROOT}/Scan/Log"
 
 
 def device_key(adapter, address):
@@ -365,11 +364,6 @@ def self_test(depth_word):
                                                f"{base} does not exist on this host"))
         return report
     return runner.run_as_json(TOKEN, depth_word, run)
-
-
-def _read(path):
-    with open(path, encoding="utf-8") as handle:
-        return handle.read()
 
 
 def _expect(condition):

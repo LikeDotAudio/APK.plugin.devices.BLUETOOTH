@@ -11,7 +11,9 @@ crate and not a member of the `DISCOVERY.Engine/SRC` workspace — `plugin-inclu
 ## Use
 
 ```sh
-# on the host, from the checkout root (finds apk_plugin_runner in DISCOVERY.Engine/SRC/RUNNER/python)
+# on the host, from the checkout root: the runner and contracts come from PYTHONPATH (or
+# APK_PLUGIN_RUNNER_PATH / APK_CONTRACTS_PYTHON_PATH), never from a path climbed out of this repo
+export PYTHONPATH=PODS/POD.THICK/DISCOVERY.Engine/SRC/RUNNER/python:contracts/python
 pip install paho-mqtt   # or apt install python3-paho-mqtt
 MQTT_HOST=127.0.0.1 python3 PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py
 mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
@@ -31,8 +33,9 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
    socket (`hci_dev_info`, read-only, no capability). `00:00:00:00:00:00` (a controller that
    never came up) counts as unknown. The same ioctl's `HCI_UP` flag is the controller's `up`
    (None when the ioctl cannot be asked): listed in sysfs means only that it exists.
-2. `_load_runner` imports `apk_plugin_runner` from `APK_PLUGIN_RUNNER_PATH`, PYTHONPATH (the
-   image), else `../../../DISCOVERY.Engine/SRC/RUNNER/python` beside the script. Required.
+2. `_load_runner` imports `apk_plugin_runner` from `APK_PLUGIN_RUNNER_PATH` or PYTHONPATH (the
+   image sets it); `_load_contracts` the same with `APK_CONTRACTS_PYTHON_PATH`. No fallback path into
+   DISCOVERY.Engine. Required. Topic roots come from `runner.module_topic(config, "bluetooth")`.
 3. The agent's own session (`runner.agent_client`, credentials from `APK_MQTT_USERNAME` /
    `APK_MQTT_PASSWORD` when set). On every connect: `Scan/State = scanning` (retained), the
    agent state `listening` (`incoming/state`, `Agent/*`, retained; restated every 30 s), one

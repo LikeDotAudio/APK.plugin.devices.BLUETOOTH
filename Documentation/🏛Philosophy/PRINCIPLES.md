@@ -21,3 +21,15 @@ rules live in the root: [Doctrine](../../../../../../Documentation/%F0%9F%8F%9BP
 
 * None known: `adapter` is read (`settings` → `adapter_filter`), and controller fields are
   unretained, so a death leaves none behind.
+
+## Kept by design (audit 2026-10-30)
+
+* **Compose `extends` DISCOVERY.Engine's `plugin-base.yml` (`plugin-host-python`), and the command
+  runs the script at its checkout path under `/src`.** The Python plugin image
+  (`DISCOVERY.Engine/Docker/Dockerfile.python`) mirrors the checkout under `/src` for every Python
+  plugin, with PYTHONPATH set to the runner and contracts there; one image, one layout. What this
+  repository controls — no runtime path climbed into another repository — is done (`_load_runner`,
+  `_load_contracts`).
+* **The panels are the runner's.** `panels=["bluetooth"]`: `apk_plugin_panels`, the twin of
+  `panels.rs`, presents them from `gui/`; this plugin publishes only `Device/<key>/<field>` leaves
+  (`model`, `last_online = -1` while up, empty when unverified).

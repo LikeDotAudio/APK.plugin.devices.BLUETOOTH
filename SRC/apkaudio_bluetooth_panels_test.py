@@ -114,6 +114,32 @@ class Identity(unittest.TestCase):
         self.assertFalse(any("/Device/hci0/" in t for t, _ in sent))
 
 
+class Addresses(unittest.TestCase):
+    """The device-field addresses: `{module_topic}/Device/<key>/<field>`, nothing else."""
+
+    def test_the_roots_are_the_runner_s_module_topic(self):
+        config = bt.runner.ini_to_json(bt._read(bt.CONFIG_INI))
+        self.assertEqual(bt.TOPIC_ROOT, bt.runner.module_topic(config, bt.TOKEN))
+        self.assertEqual(bt.TOPIC_ROOT, "APK.audio/System/Protocols/bluetooth")
+        self.assertEqual(bt.TOPIC_SCAN_STATE, f"{bt.TOPIC_ROOT}/Scan/State")
+
+    def test_every_leaf_a_sweep_says_is_a_declared_field_under_its_key(self):
+        sent = swept([UP, {"adapter": "hci1", "address": "", "up": None}])
+        self.assertTrue(sent)
+        for topic, _ in sent:
+            head, key, field = topic.rsplit("/", 2)
+            self.assertEqual(head, bt.TOPIC_DEVICE, topic)
+            self.assertIn(key, (KEY, "hci1"), topic)
+            self.assertIn(field, bt.ADAPTER_FIELDS, topic)
+
+    def test_no_path_climbs_into_another_repository(self):
+        with open(bt.__file__, encoding="utf-8") as f:
+            source = f.read()
+        self.assertNotIn('"DISCOVERY.Engine", "SRC"', source)
+        self.assertNotIn('os.path.join(HERE, ".."', source)
+        self.assertNotIn("_parents(", source)
+
+
 class StateWords(unittest.TestCase):
     """CC-02: Scan/State says only the scan-episode words, `scanning` / `idle`."""
 

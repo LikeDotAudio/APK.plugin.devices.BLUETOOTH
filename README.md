@@ -25,7 +25,7 @@ take any command.
 | `incoming/api` | yes | the plugin's self-description, as every plugin |
 | `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept by the runner (`panels=["bluetooth"]`) while the kernel answers for the controller (up or down), emptied when it goes (`panels_expire_after_s`) |
 
-The runner subscribes to its own `outgoing/#` (self test, `api_get`); the agent to `Device/+/+` only to clear stale retained fields; the runner's panel book subscribes to `Device/#` and `APK.audio/System/Gui/Panels/+`. Test: `python3 SRC/apkaudio_bluetooth_panels_test.py`; the self test over the bus: publish `engaged` (retained) to `outgoing/selftest`, then `all` to `outgoing/selftest_run`.
+The runner subscribes to its own `outgoing/#` (self test, `api_get`); the agent to `Device/+/+` only to clear stale retained fields; the runner's panel book subscribes to `Device/#` and `APK.audio/System/Gui/Panels/+`. Test: `PYTHONPATH=PODS/POD.THICK/DISCOVERY.Engine/SRC/RUNNER/python:contracts/python python3 -m unittest discover -s PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC -p '*test*.py'` (12 tests); the self test over the bus: publish `engaged` (retained) to `outgoing/selftest`, then `all` to `outgoing/selftest_run`.
 
 More: [Documentation/](Documentation/README.md).
 
@@ -34,5 +34,5 @@ More: [Documentation/](Documentation/README.md).
 *© 2026 — Written & Maintained by Anthony P. Kuzub. MIT Licence.*
 
 <!-- wiki:smoke -->
-**Smoke test** — ❌ FAIL 1/2 since 2026-10-30 16:00 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+**Smoke test** — ❌ FAIL 1/2 since 2026-10-30 22:42 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
 <!-- /wiki:smoke -->
