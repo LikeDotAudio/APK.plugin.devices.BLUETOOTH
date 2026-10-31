@@ -40,18 +40,22 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
    older build or a killed one) is cleared with an empty retained payload (`is_stale_retained`).
    The last will is `Scan/State = idle` (retained): `scanning`/`idle` are the scan-episode words, and the death is the runner's `incoming/state = unavailable`.
 4. Every `scan_interval_s` seconds (default 5) `sweep` re-lists the adapters and publishes,
-   NOT retained, `Device/<key>/name`, `adapter` (the kernel index), `address` (left out while unknown, never empty), `status` (`up` / `down`
-   from `HCI_UP`, `unknown` when the ioctl failed), `device_class` (`HCI Controller`),
-   `last_online` (only while up); a controller gone from sysfs is simply not restated, so
-   neither a removal, a stop nor a `kill -9` leaves a field behind. The same sweep keeps the
-   adapter view: `Panels.reconcile` binds `gui/bluetooth/bluetooth.json` (placement from
-   `gui/manifest.json`, the runner's document shape) to every controller the kernel answered
-   for (up or down) and publishes it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<key>`
-   only when it changed; a controller gone or unanswered has its panel emptied. Panels of ours
-   read back on `Gui/Panels/+` that no controller claims (left by a kill) are emptied too.
-5. `SIGTERM` (`docker stop`) or `SIGINT`: the runner calls `say_stopped` (registered with
-   `runner.at_stop`) — every published panel emptied, `Scan/State = idle`, awaited, disconnect —
-   and exits 143; its session's will then says `incoming/state = unavailable`.
+   NOT retained, `Device/<key>/last_online` first (`-1`, presence's ONLINE_NOW, while up;
+   empty when the ioctl failed, so nothing unverified stands; not said while down), then
+   `model`, `name`, `adapter` (the kernel index), `address` (left out while unknown, never
+   empty), `status` (`up` / `down` from `HCI_UP`, `unknown` when the ioctl failed) and
+   `device_class` (`HCI Controller`); a controller gone from sysfs is simply not restated, so
+   neither a removal, a stop nor a `kill -9` leaves a field behind.
+5. The adapter view is the RUNNER's (`panels=["bluetooth"]` in `main`; `apk_plugin_panels`,
+   the Python twin of apk-plugin-runner's `panels.rs`). Its panel book reads those leaves
+   (`device_depth: 1` in `gui/manifest.json`), binds `gui/bluetooth/bluetooth.json` and keeps
+   it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<key>`: emptied at once when
+   `last_online` stops saying online, after `panels_expire_after_s` (config.ini, 30 s) of
+   silence, and — for a panel an earlier process left that no controller claims — after the
+   runner's adopt grace. The plugin publishes no panel itself.
+6. `SIGTERM` (`docker stop`) or `SIGINT`: the runner calls `say_stopped` (registered with
+   `runner.at_stop`) — `Scan/State = idle`, awaited, disconnect — and exits 143; its
+   session's will then says `incoming/state = unavailable`.
 
 ## On the bus (what the code publishes)
 
@@ -59,13 +63,13 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 |---|---|---|
 | `Scan/State` | yes | `scanning`; `idle` on a stop; `idle` (last will) on a death |
 | `Scan/Log` | no | one line per connect |
-| `Device/<key>/{name,adapter,address,status,device_class,last_online}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
+| `Device/<key>/{last_online,model,name,adapter,address,status,device_class}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
 | `config`, `status`, `host` | yes | the runner's, on every connect |
 | `incoming/state`, `incoming/detail`, `incoming/interface`, `Agent/*` | yes | `listening` (agent), `unavailable` (runner's will), `under_test` (withdrawn) |
 | `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`: config, `adapter_filter`, `hci_dev_info` decode, panel template; `device`: sysfs lists controllers) |
 | `incoming/telemetry` | no | the runner's 15 s sample |
 | `incoming/api` | yes | the plugin's self-description, as every plugin |
-| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; emptied when the controller goes and on stop |
+| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; published by the runner's panel book, emptied when the controller goes |
 
 ## Runtime
 

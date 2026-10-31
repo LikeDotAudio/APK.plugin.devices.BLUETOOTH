@@ -1,7 +1,7 @@
 {
   "_note": {
     "_": "This key is not a family. Keys beginning with _ are notes.",
-    "shape": "Same keys as every Rust plugin's gui/manifest.json (apk-plugin-runner panels.rs). This plugin is Python, so apkaudio_bluetooth.py reads this file and publishes the panel itself, in the runner's document shape. device_depth 1: a controller is Device/<hciN>."
+    "shape": "Same keys as every Rust plugin's gui/manifest.json (apk-plugin-runner panels.rs). The Python runner reads it (apk_plugin_panels, panels=[bluetooth] in apkaudio_bluetooth.py main) exactly as the Rust runner does. device_depth 1: a controller is Device/<key> (its D2 identity)."
   },
   "bluetooth": {
     "device_depth": 1,
