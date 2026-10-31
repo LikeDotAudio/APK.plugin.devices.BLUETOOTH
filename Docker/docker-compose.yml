@@ -29,6 +29,10 @@ services:
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
+      # HOW THE DISCOVERY ENGINE RAISES IT (ROAD-3437 step 3A): its launch table
+      # is these two labels, equal to config.ini [bluetooth] raise/serves (check.sh raise-labels).
+      audio.apk.raise: "compose"
+      audio.apk.serves: "bluetooth"
       audio.apk.purpose: "Bluetooth radios and every peer they hear, on the bus"
       audio.apk.purpose.what: "apk-bluetooth on host networking: each controller from /sys/class/bluetooth + HCIGETDEVINFO (state, bus, HCI counters) and BlueZ over the host system bus (power, discovery, bonds), published under APK.audio/System/Protocols/bluetooth/Device/<key>; every peer heard (BlueZ discovery held open, plus raw LE advertising reports off the HCI monitor channel) under Peer/<key>; pair/connect/trust/power/discovery verbs on outgoing/command, answered on incoming/reply."
       audio.apk.purpose.why: "Bluetooth radios and the devices around a bench — mics, IEMs, controllers, beacons — are otherwise invisible to the bus."
