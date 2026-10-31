@@ -4,13 +4,13 @@ Is `PLUGIN.BLUETOOTH` deployed? Written by `.apk.scripts/smoke.py` from the modu
 
 ← [Wiki home](../README.md)
 
-**❌ FAIL** — 1/2 checks, since 2026-10-30 22:42 EDT
+**✅ PASS** — 2/2 checks, since 2026-10-31 12:49 EDT
 
 | Check | Target | Result | Detail |
 |---|---|---|---|
-| pushed | [APK.plugin.devices.BLUETOOTH](https://github.com/LikeDotAudio/APK.plugin.devices.BLUETOOTH.git) | ❌ | 2 commit(s) not pushed |
+| pushed | [APK.plugin.devices.BLUETOOTH](https://github.com/LikeDotAudio/APK.plugin.devices.BLUETOOTH.git) | ✅ | HEAD is on origin |
 | container | `Plugin-BLUETOOTH` | ✅ | running, healthy |
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH`
 
-<!-- smoke:sig e41f64a23c3e since 2026-10-30 22:42 EDT -->
+<!-- smoke:sig 2dfca22bea5d since 2026-10-31 12:49 EDT -->
