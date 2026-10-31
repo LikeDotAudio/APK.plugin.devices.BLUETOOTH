@@ -277,6 +277,25 @@ pub struct PeerView {
 }
 
 /// One peer's leaves, relative to the module root. Only what is known is said.
+/// A heard peer as the runner's presence (contracts/DISCOVERY-LIFECYCLE.md):
+/// identity is its BD address, carried as the serial so the D2 id never moves
+/// with the adapter. The engine learns of the peer here, not from `Peer/…`.
+pub fn peer_sighting(p: &PeerView) -> apkaudio_contracts::device_publish::Sighting {
+    let mut s = apkaudio_contracts::device_publish::Sighting::new("bluetooth", &p.address)
+        .class("Bluetooth peer")
+        .serial(&p.address)
+        .notes(&format!("heard on {}", p.adapter));
+    if let Some(name) = p.bluez.as_ref().map(|b| if b.alias.is_empty() { b.name.clone() } else { b.alias.clone() }).filter(|n| !n.is_empty()) {
+        s = s.made_by("", &name);
+    }
+    s
+}
+
+/// The D2 id of a peer that is no longer heard, from its address alone.
+pub fn peer_gone_id(address: &str) -> String {
+    apkaudio_contracts::device_publish::Sighting::new("bluetooth", "").serial(address).device_id()
+}
+
 pub fn peer_leaves(p: &PeerView) -> Vec<(String, String)> {
     let key = device_key(&p.adapter, &p.address);
     let mut out: Vec<(String, String)> = Vec::new();
@@ -676,7 +695,16 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
             v.online_since = presence.since(&v.address, unix);
         }
         let known: Vec<String> = snap.as_ref().map(|s| s.peers.iter().map(|p| p.address.clone()).collect()).unwrap_or_default();
+        // The runner's presence (ROAD-3437): seen for every peer heard this
+        // sweep, gone for one that stopped. No detail prefix: nothing under
+        // Peer/ is retained here (UNREACHABLE IS DEAD, above).
+        for v in &views {
+            apk_plugin_runner::presence::seen(&peer_sighting(v), None);
+        }
         for gone in known.iter().chain(adv.keys()).filter(|a| !live.contains(a)) {
+            if presence.knows(gone) {
+                apk_plugin_runner::presence::gone(&peer_gone_id(gone));
+            }
             presence.forget(gone);
         }
 
@@ -741,6 +769,24 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ROAD-3437: the id a peer is said gone under is the id it was seen under,
+    /// whichever adapter heard it, or presence would keep it online for ever.
+    #[test]
+    fn a_peer_is_gone_under_the_id_it_was_seen_under() {
+        let view = |adapter: &str| PeerView {
+            address: "AA:BB:CC:DD:EE:FF".into(),
+            adapter: adapter.into(),
+            bluez: None,
+            raw: None,
+            last_seen: 0,
+            online_since: 0,
+        };
+        let seen = peer_sighting(&view("hci0")).device_id();
+        assert_eq!(seen, peer_sighting(&view("hci1")).device_id());
+        assert_eq!(seen, peer_gone_id("AA:BB:CC:DD:EE:FF"));
+        assert_eq!(peer_sighting(&view("hci0")).protocol, "bluetooth");
+    }
     use apk_plugin_runner::panels;
 
     const KEY: &str = "bluetooth_AA_BB_CC_DD_EE_FF";
