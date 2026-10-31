@@ -1,6 +1,18 @@
 name: ci
 on: [push, pull_request]
+# The Python twin's CI (LOOSE-bluetooth-ci-python, from
+# _template/python/.github/workflows/ci.yml): this plugin is Python on
+# apk_plugin_runner and has no Cargo.toml, so the SDK's reusable plugin-ci.yml
+# (cargo test, clippy) is not for it. Its own unittest against the SDK's
+# runner/python instead; the test file is *_test.py, hence the pattern.
 jobs:
   ci:
-    uses: LikeDotAudio/APK.plugin.SDK/.github/workflows/plugin-ci.yml@main
-    secrets: inherit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: LikeDotAudio/APK.plugin.SDK
+          path: .sdk
+      - run: python3 -m pip install --quiet "paho-mqtt<3"
+      - run: APK_PLUGIN_RUNNER_PATH="$PWD/.sdk/runner/python" python3 -m unittest discover -s SRC -p '*test*.py' -v

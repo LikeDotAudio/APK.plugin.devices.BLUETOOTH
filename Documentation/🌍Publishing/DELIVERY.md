@@ -28,5 +28,7 @@ the broker; no URL of its own.
 
 ## Not automated
 
-* No CI.
+* CI: `.github/workflows/ci.yml` is the Python twin's (no `cargo`): it runs `SRC/*test*.py`
+  against the SDK's `runner/python`, so it goes green only once the published SDK carries
+  `apk_plugin_runner.py` there.
 * No registry, no image.
