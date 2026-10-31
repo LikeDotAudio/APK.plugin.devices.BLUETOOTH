@@ -50,5 +50,56 @@ class AdapterPanel(unittest.TestCase):
                          [(f"{ROOT}/bluetooth-hci0", ""), (f"{ROOT}/bluetooth-hci1", "")])
 
 
+class Identity(unittest.TestCase):
+    """PP-07: a controller is keyed by the D2 identity, never by hciN alone."""
+
+    def test_the_key_is_the_contract_device_id_of_the_bd_address(self):
+        from apkaudio_contracts.identity import device_id_for
+        from apkaudio_contracts.segments import sanitize_segment
+        key = bt.device_key("hci0", "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(key, sanitize_segment(device_id_for("bluetooth", None, "AA:BB:CC:DD:EE:FF")))
+        self.assertEqual(key, "bluetooth_AA_BB_CC_DD_EE_FF")
+
+    def test_the_kernel_index_stands_in_only_without_an_address(self):
+        self.assertEqual(bt.device_key("hci1", ""), "hci1")
+        self.assertEqual(bt.device_key("hci1", "00:00:00:00:00:00"), "hci1")
+
+    def test_a_sweep_files_fields_under_the_identity_and_names_the_index(self):
+        sent = []
+
+        class Client:
+            def publish(self, topic, payload, **kw):
+                sent.append((topic, payload))
+
+        real = bt.discover_sysfs_adapters
+        bt.discover_sysfs_adapters = lambda wanted=None: [
+            {"adapter": "hci0", "address": "AA:BB:CC:DD:EE:FF", "up": True}]
+        try:
+            bt.sweep(Client(), None, bt.Panels(bt.load_panel_template()))
+        finally:
+            bt.discover_sysfs_adapters = real
+        base = "APK.audio/System/Protocols/bluetooth/Device/bluetooth_AA_BB_CC_DD_EE_FF"
+        self.assertIn((f"{base}/adapter", "hci0"), sent)
+        self.assertIn((f"{base}/address", "AA:BB:CC:DD:EE:FF"), sent)
+        self.assertIn(f"{ROOT}/bluetooth-bluetooth_AA_BB_CC_DD_EE_FF", [t for t, _ in sent])
+        self.assertFalse(any("/Device/hci0/" in t for t, _ in sent))
+
+    def test_the_panel_binds_to_the_identity_key(self):
+        doc = bt.panel_document(bt.load_panel_template(), "hci0", "bluetooth_AA_BB_CC_DD_EE_FF")
+        content = doc["placements"][0]["frames"][0]["content"]
+        fields = content["Bluetooth_Adapter"]["blocks"]["Adapter"]["fields"]
+        self.assertTrue(fields["status"]["topic"].endswith("/Device/bluetooth_AA_BB_CC_DD_EE_FF/status"))
+
+
+class StateWords(unittest.TestCase):
+    """CC-02: Scan/State says only the scan-episode words, `scanning` / `idle`."""
+
+    def test_no_will_or_publish_says_error(self):
+        with open(bt.__file__, encoding="utf-8") as f:
+            source = f.read()
+        self.assertNotIn('"error"', source)
+        self.assertIn('will_set(TOPIC_SCAN_STATE, "idle"', source)
+
+
 if __name__ == "__main__":
     unittest.main()

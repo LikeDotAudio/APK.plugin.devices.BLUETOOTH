@@ -38,15 +38,15 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
    agent state `listening` (`incoming/state`, `Agent/*`, retained; restated every 30 s), one
    `Scan/Log` line, and subscribes to `Device/+/+`: any retained non-empty field replayed there (left by an
    older build or a killed one) is cleared with an empty retained payload (`is_stale_retained`).
-   The last will is `Scan/State = error` (retained).
+   The last will is `Scan/State = idle` (retained): `scanning`/`idle` are the scan-episode words, and the death is the runner's `incoming/state = unavailable`.
 4. Every `scan_interval_s` seconds (default 5) `sweep` re-lists the adapters and publishes,
-   NOT retained, `Device/<hciN>/name`, `address` (left out while unknown, never empty), `status` (`up` / `down`
+   NOT retained, `Device/<key>/name`, `adapter` (the kernel index), `address` (left out while unknown, never empty), `status` (`up` / `down`
    from `HCI_UP`, `unknown` when the ioctl failed), `device_class` (`HCI Controller`),
    `last_online` (only while up); a controller gone from sysfs is simply not restated, so
    neither a removal, a stop nor a `kill -9` leaves a field behind. The same sweep keeps the
    adapter view: `Panels.reconcile` binds `gui/bluetooth/bluetooth.json` (placement from
    `gui/manifest.json`, the runner's document shape) to every controller the kernel answered
-   for (up or down) and publishes it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<hciN>`
+   for (up or down) and publishes it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<key>`
    only when it changed; a controller gone or unanswered has its panel emptied. Panels of ours
    read back on `Gui/Panels/+` that no controller claims (left by a kill) are emptied too.
 5. `SIGTERM` (`docker stop`) or `SIGINT`: the runner calls `say_stopped` (registered with
@@ -57,15 +57,15 @@ mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
 
 | Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
 |---|---|---|
-| `Scan/State` | yes | `scanning`; `idle` on a stop; `error` (last will) on a death |
+| `Scan/State` | yes | `scanning`; `idle` on a stop; `idle` (last will) on a death |
 | `Scan/Log` | no | one line per connect |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
+| `Device/<key>/{name,adapter,address,status,device_class,last_online}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
 | `config`, `status`, `host` | yes | the runner's, on every connect |
 | `incoming/state`, `incoming/detail`, `incoming/interface`, `Agent/*` | yes | `listening` (agent), `unavailable` (runner's will), `under_test` (withdrawn) |
 | `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`: config, `adapter_filter`, `hci_dev_info` decode, panel template; `device`: sysfs lists controllers) |
 | `incoming/telemetry` | no | the runner's 15 s sample |
 | `incoming/api` | yes | the plugin's self-description, as every plugin |
-| `APK.audio/System/Gui/Panels/bluetooth-<hciN>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; emptied when the controller goes and on stop |
+| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; emptied when the controller goes and on stop |
 
 ## Runtime
 

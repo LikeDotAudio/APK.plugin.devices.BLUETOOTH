@@ -8,11 +8,17 @@ Lists this host's Bluetooth CONTROLLERS (/sys/class/bluetooth/hci*) and
 publishes each one to the APK.audio MQTT bus, with an adapter panel per
 controller the kernel answers for. It does not talk to BlueZ or D-Bus, scan for
 peripherals, read GATT or take any command:
-    APK.audio/System/Protocols/bluetooth/Device/<hciN>/<field>   (NOT retained,
+    APK.audio/System/Protocols/bluetooth/Device/<key>/<field>    (NOT retained,
                                                                   restated every sweep)
     APK.audio/System/Protocols/bluetooth/Scan/State              (retained)
     APK.audio/System/Protocols/bluetooth/Scan/Log
-    APK.audio/System/Gui/Panels/bluetooth-<hciN>                 (retained while listed)
+    APK.audio/System/Gui/Panels/bluetooth-<key>                  (retained while listed)
+
+`<key>` is the D2 identity (guidelines D2, `identity.device_id_for`): the
+controller's BD address, `bluetooth_AA_BB_CC_DD_EE_FF` as a topic level. The
+kernel index `hciN` is a boot-order accident (plug a dongle in and hci0 may be
+another controller), so it is a field (`adapter`), and the key only when the
+kernel will not tell us the address.
 
 `adapter` in config.ini ([bluetooth], APK_BT_ADAPTER over it) picks the
 controllers: `*` (the default) or empty lists every hci* in sysfs; `hci0` or
@@ -28,7 +34,9 @@ apk-plugins-python:local (DISCOVERY.Engine/Docker/Dockerfile.python).
 UNREACHABLE IS DEAD: controller fields are restated every sweep and never
 retained, so a controller that leaves sysfs, a stop, AND a kill -9 all leave
 nothing behind — the fields just stop arriving. A stop says
-`Scan/State = idle`; a death says `error` through the last will. Retained
+`Scan/State = idle`, and so does a death, through the last will: `scanning`
+and `idle` are the scan-episode words (OS/Midi/scan/scan-episode.js), and the
+death itself is the runner's `incoming/state = unavailable`. Retained
 controller fields from an older build (or a killed one) are cleared on connect.
 """
 
@@ -56,7 +64,7 @@ PLUGIN_VERSION = "0.2.0"
 # How often the agent state is restated (the Rust template's restate_s).
 RESTATE_S = 30
 # Every field one controller owns.
-ADAPTER_FIELDS = ("name", "address", "status", "device_class", "last_online")
+ADAPTER_FIELDS = ("name", "adapter", "address", "status", "device_class", "last_online")
 
 
 # Where every device panel is retained — apk-plugin-runner's PANELS_TOPIC_ROOT
@@ -92,6 +100,46 @@ def _load_runner():
 
 
 runner = _load_runner()
+
+
+def _load_contracts():
+    """`apkaudio_contracts` (contracts/python): on PYTHONPATH in
+    apk-plugins-python:local, found from this file's path on the bench."""
+    try:
+        import apkaudio_contracts  # noqa: F401
+    except ImportError:
+        for parent in _parents(HERE):
+            candidate = os.path.join(parent, "contracts", "python")
+            if os.path.isdir(os.path.join(candidate, "apkaudio_contracts")):
+                sys.path.insert(0, candidate)
+                break
+    from apkaudio_contracts import identity, segments
+    return identity, segments
+
+
+def _parents(path):
+    while True:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        yield parent
+        path = parent
+
+
+identity, segments = _load_contracts()
+
+
+def device_key(adapter, address):
+    """The topic level one controller is filed under: the D2 identity.
+
+    `identity.device_id_for("bluetooth", None, <BD address>)` as one legal
+    level (`segments.sanitize_segment`, as PLUGIN.TRENDNET files its switches).
+    With no address (the kernel never brought it up, or could not be asked)
+    there is no identity to file it under, so the kernel index stands in.
+    """
+    if not address or address.upper() == NO_ADDRESS:
+        return adapter
+    return segments.sanitize_segment(identity.device_id_for(TOKEN, None, address))
 
 
 def overlay_environment(config):
@@ -266,15 +314,19 @@ def _bind(node, base):
             _bind(v, base)
 
 
-def panel_key(adapter):
-    return f"{TOKEN}-{adapter}"
+def panel_key(device):
+    return f"{TOKEN}-{device}"
 
 
-def panel_document(template, adapter):
-    """The runner's `{key, folder, device, source, placements}` for one controller."""
+def panel_document(template, adapter, device=None):
+    """The runner's `{key, folder, device, source, placements}` for one controller.
+
+    `device` is its topic key (`device_key`); the kernel index when omitted.
+    """
     at, body = template
-    base = f"{TOPIC_DEVICE}/{adapter}"
-    key = panel_key(adapter)
+    device = device or adapter
+    base = f"{TOPIC_DEVICE}/{device}"
+    key = panel_key(device)
     name = f"Bluetooth Host Controller ({adapter})"
     marks = {"model": "HCI Controller", "name": name, "family": TOKEN,
              "slug": key, "resource": base}
@@ -282,7 +334,7 @@ def panel_document(template, adapter):
     _bind(content, base)
     return {
         "key": key,
-        "folder": f"{adapter}_{TOKEN}",
+        "folder": f"{device}_{TOKEN}",
         "device": {"type": TOKEN, "model": "HCI Controller", "resource": base,
                    "write_topic": f"{base}/{DEVICE_CONTROL_LEAF}", "serial": None},
         "source": f"plugin:{TOKEN}",
@@ -316,13 +368,17 @@ class Panels:
             self.inherited.add(key)
 
     def reconcile(self, up_adapters):
-        """[(topic, payload)] that bring the broker to exactly `up_adapters`' panels."""
+        """[(topic, payload)] that bring the broker to exactly `up_adapters`' panels.
+
+        Each entry is a kernel index (`hci0`) or `(adapter, device_key)`.
+        """
         out = []
         wanted = {}
         if self.template:
-            for adapter in up_adapters:
-                wanted[panel_key(adapter)] = json.dumps(
-                    panel_document(self.template, adapter), separators=(",", ":"), sort_keys=True)
+            for entry in up_adapters:
+                adapter, device = entry if isinstance(entry, tuple) else (entry, entry)
+                wanted[panel_key(device)] = json.dumps(
+                    panel_document(self.template, adapter, device), separators=(",", ":"), sort_keys=True)
         for key, text in wanted.items():
             if self.ledger.get(key) != text:
                 out.append((f"{PANELS_TOPIC_ROOT}/{key}", text))
@@ -348,7 +404,7 @@ def run_sysfs_scan(mqtt_host, mqtt_port):
     """The agent: restate every wanted controller every scan_interval_s, for ever.
 
     Its own session — the runner's carries `incoming/state`'s will and answers
-    the self test — whose last will is `Scan/State = error`; `idle` and the
+    the self test — whose last will is `Scan/State = idle`; `idle` and the
     emptied panels on a clean stop are the runner's stop hook. Ticks every
     sweep, so a wedged sweep is a stall the runner exits on, not a container
     that reads healthy and scans nothing.
@@ -391,7 +447,9 @@ def run_sysfs_scan(mqtt_host, mqtt_port):
 
     client = runner.agent_client(TOKEN, "scan")
     # A process that dies cannot say it stopped: the broker says it for it.
-    client.will_set(TOPIC_SCAN_STATE, "error", qos=1, retain=True)
+    # `idle`, the scan-episode word — not `error`, which is no state word
+    # (contracts/tokens/state.json); the death is `incoming/state = unavailable`.
+    client.will_set(TOPIC_SCAN_STATE, "idle", qos=1, retain=True)
     client.on_connect = on_connect
     client.on_message = on_message
     runner.start_agent_client(client)
@@ -475,19 +533,23 @@ def sweep(client, wanted=None, panels=None):
     A controller that leaves sysfs is simply not restated: there is nothing
     retained to clear but its panel, which `panels` empties along with the
     panel of any controller the kernel no longer answers for. Returns the set of
-    controller names published.
+    kernel indexes published.
     """
     adapters = discover_sysfs_adapters(wanted)
     if client and panels is not None:
         # Up OR down: the kernel answered for it, so the controller is there
         # and its status is a fact worth showing. Unknown (the ioctl failed)
         # is unverified and gets no panel.
-        for topic, text in panels.reconcile([ad["adapter"] for ad in adapters if ad["up"] is not None]):
+        for topic, text in panels.reconcile([(ad["adapter"], device_key(ad["adapter"], ad["address"]))
+                                             for ad in adapters if ad["up"] is not None]):
             client.publish(topic, text, qos=1, retain=True)
     if client:
         for ad in adapters:
-            key = ad["adapter"]
-            client.publish(f"{TOPIC_DEVICE}/{key}/name", f"Bluetooth Host Controller ({key})")
+            adapter = ad["adapter"]
+            key = device_key(adapter, ad["address"])
+            client.publish(f"{TOPIC_DEVICE}/{key}/name", f"Bluetooth Host Controller ({adapter})")
+            # The kernel index is a fact about this boot, not the identity.
+            client.publish(f"{TOPIC_DEVICE}/{key}/adapter", adapter)
             # Unknown is left out, never published empty: an empty payload
             # on the bus reads as "cleared", and an all-zero one as an identity.
             if ad["address"]:

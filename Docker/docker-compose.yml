@@ -19,7 +19,7 @@ services:
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
       audio.apk.purpose: "Bluetooth host controllers listed on the bus"
-      audio.apk.purpose.what: "apkaudio_bluetooth.py on apk_plugin_runner (apk-plugins-python:local) reading /sys/class/bluetooth/hci* every scan_interval_s seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<hciN>. No BlueZ, no D-Bus, no peripheral scan, no commands."
+      audio.apk.purpose.what: "apkaudio_bluetooth.py on apk_plugin_runner (apk-plugins-python:local) reading /sys/class/bluetooth/hci* every scan_interval_s seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<key> (the D2 identity of its BD address; hciN only when the address is unknown). No BlueZ, no D-Bus, no peripheral scan, no commands."
       audio.apk.purpose.why: "Bluetooth controllers on the bench are otherwise invisible to the bus."
     # The image mirrors the checkout under /src (Dockerfile.python).
     command: ["python3", "/src/PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py"]

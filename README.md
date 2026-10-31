@@ -15,15 +15,15 @@ take any command.
 
 | Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
 |---|---|---|
-| `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `error` from the last will when the process dies |
+| `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `idle` too from the last will when the process dies (the death itself is the runner's `incoming/state = unavailable`) |
 | `Scan/Log` | no | one line on each connect |
-| `Device/<hciN>/{name,address,status,device_class,last_online}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` only while up; one entry per controller `adapter` selects (`SRC/config.ini`, `APK_BT_ADAPTER` over it) (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
+| `Device/<key>/{name,adapter,address,status,device_class,last_online}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` only while up; one entry per controller `adapter` selects (`SRC/config.ini`, `APK_BT_ADAPTER` over it) (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
 | `config`, `status`, `host` | yes | the runner's: `[bluetooth]` as loaded (environment laid over), `online`, the machine |
 | `incoming/state`, `incoming/detail`, `Agent/*` | yes | `listening` on connect and every 30 s; `unavailable` is the runner session's last will; `under_test` while withdrawn |
 | `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`), answered by the runner on `outgoing/selftest` + `outgoing/selftest_run` |
 | `incoming/telemetry` | no | the runner's 15 s tick (uptime, pid, last tick age) |
 | `incoming/api` | yes | the plugin's self-description, as every plugin |
-| `APK.audio/System/Gui/Panels/bluetooth-<hciN>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept while the kernel answers for the controller (up or down), emptied when it goes and on stop |
+| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept while the kernel answers for the controller (up or down), emptied when it goes and on stop |
 
 The runner subscribes to its own `outgoing/#` (self test, `api_get`); the agent to `Device/+/+` only to clear stale retained fields, and to `APK.audio/System/Gui/Panels/+` only to empty adapter panels a killed process left. Test: `python3 SRC/apkaudio_bluetooth_panels_test.py`; the self test over the bus: publish `engaged` (retained) to `outgoing/selftest`, then `all` to `outgoing/selftest_run`.
 
