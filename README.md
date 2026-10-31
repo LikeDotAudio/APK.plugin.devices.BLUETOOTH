@@ -1,31 +1,54 @@
 # APK:plugin:BLUETOOTH
 
-Lists this host's Bluetooth **controllers** (`hci0`, `hci1`, …) on the MQTT bus. That is all it
-does today, plus one adapter panel per controller: it reads `/sys/class/bluetooth`, it does
-not talk to BlueZ or D-Bus, scan for peripherals or BLE advertisements, read GATT services, or
-take any command.
+This host's Bluetooth **controllers** (`hci0`, `hci1`, …) and every **peer** they can hear, on
+the MQTT bus — kernel state and HCI counters per controller, BlueZ's view (power, discovery,
+bonds), a discovery session held open, raw LE advertising reports off the HCI monitor channel,
+and the verbs a person asks of them (power, discovery, pair, connect, trust, block, remove).
+One adapter panel per controller. Rust, since 2026-10-31 (it was `apkaudio_bluetooth.py` on the
+Python runner, which listed controllers only).
+
+**Wiki:** [Documentation/README.md](Documentation/README.md) — principles, architecture, delivery.
 
 | | |
 |---|---|
-| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; in the pod (`x-apk-plugin: true`, include:d by `DISCOVERY.Engine`), extending `plugin-host-python` — image `apk-plugins-python:local` from `DISCOVERY.Engine/Docker/Dockerfile.python` |
-| **Entry point** | `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth` 0.2.0) on `apk_plugin_runner`, the Python twin of the runner crate — every `scan_interval_s` seconds (`SRC/config.ini`, default 5; `APK_BT_SCAN_INTERVAL` over it) lists `/sys/class/bluetooth/hci*` and reads each address (sysfs, else the `HCIGETDEVINFO` ioctl; left out while unknown) |
-| **Talks to** | the MQTT broker only (`APK.audio/System/Protocols/bluetooth/#`) |
+| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; in the pod (`x-apk-plugin: true`, include:d by `DISCOVERY.Engine`), extending `plugin-host` — image `apk-plugins:local` from `DISCOVERY.Engine/Docker/Dockerfile` |
+| **Source** | `SRC/` — crate `apkaudio-bluetooth` 0.3.0, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.BLUETOOTH`); bins `apk-bluetooth` (`apk_plugin_runner::main!(token = "bluetooth", …, panels = [bluetooth])`) and `apk-bluetooth-list` (what it would publish, printed; `--self-test` for the device-depth self test) |
+| **Modules** | `src/hci.rs` sysfs + `HCIGETDEVINFO` + the monitor channel · `src/bluez.rs` BlueZ over D-Bus (`zbus`, blocking) · `src/command.rs` `outgoing/command` · `src/lib.rs` settings, topics, the sweep · `src/self_test.rs` |
+| **Privilege** | uid 0 with `cap_drop: ALL` + `cap_add: NET_RAW` (the monitor channel); the host's `/run/dbus/system_bus_socket` bound in; `apparmor:unconfined` (docker-default denies D-Bus). Why each, in the compose file |
+| **Talks to** | the MQTT broker; BlueZ (`org.bluez`) on the host system bus; the kernel (sysfs, HCI sockets) |
+| **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v0.9` (cargo test + clippy, api shape, compose config) |
 
 ## On the bus
 
 | Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
 |---|---|---|
-| `Scan/State` | yes | `scanning` while running; `idle` after a stop (SIGTERM or ^C); `idle` too from the last will when the process dies (the death itself is the runner's `incoming/state = unavailable`) |
+| `Scan/State` | yes | `scanning` while running; `idle` after a stop and from the last will on a death (the death itself is the runner's `incoming/state = unavailable`) |
 | `Scan/Log` | no | one line on each connect |
-| `Device/<key>/{last_online,model,name,adapter,address,status,device_class}` | no — restated every sweep | `status` is `up`/`down` from `HCIGETDEVINFO`'s `HCI_UP` flag (`unknown` if the ioctl fails), `last_online` is `-1` (online now) while up and empty when the ioctl fails; one entry per controller `adapter` selects (`SRC/config.ini`, `APK_BT_ADAPTER` over it) (`*`, the default, = every `hci*`; or `hci0,hci1`); a controller that leaves sysfs, a stop or a kill just stops being restated. Retained copies left by an older build are cleared on connect |
-| `config`, `status`, `host` | yes | the runner's: `[bluetooth]` as loaded (environment laid over), `online`, the machine |
-| `incoming/state`, `incoming/detail`, `Agent/*` | yes | `listening` on connect and every 30 s; `unavailable` is the runner session's last will; `under_test` while withdrawn |
-| `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`), answered by the runner on `outgoing/selftest` + `outgoing/selftest_run` |
-| `incoming/telemetry` | no | the runner's 15 s tick (uptime, pid, last tick age) |
+| `Device/<key>/…` | no — restated every sweep | one per controller `adapter` selects. Kept from the Python build: `last_online` (`-1` while up, empty when the kernel could not be asked, not said while down), `model`, `name`, `adapter` (`hciN`), `address`, `status` (`up`/`down`/`unknown` from `HCI_UP`), `device_class`. Added: `bus`, `errors` (`rx/tx`), `err_rx` `err_tx` `cmd_tx` `evt_rx` `acl_tx` `acl_rx` `sco_tx` `sco_rx` `byte_rx` `byte_tx` `acl_mtu` `sco_mtu` (`hci_dev_stats`), `bluez` (`present`/`absent`), and from BlueZ `powered` `discovering` `discoverable` `pairable` `alias` `bluez_name` `address_type` `class` `uuids` `paired` (JSON list of bonded addresses); `peers` (heard now); with the monitor `raw_commands` `raw_events` `raw_acl` `raw_sco` `raw_iso` `raw_adv_reports` |
+| `Peer/<key>/…` | no — restated every sweep while heard within `peer_expire_s` | the discovery feed, keyed by the D2 identity of the peer's BD address: `last_online` (`-1`), `online_since`, `last_seen`, `address`, `adapter`, `source` (`bluez`/`raw`/`bluez+raw`), and what is known of `address_type` `name` `alias` `icon` `rssi` `tx_power` `appearance` `class` `uuids` `company_id` `manufacturer` (`{"0x004c": "<hex>"}`) `service_data` `paired` `bonded` `trusted` `connected` `blocked` `services_resolved` `legacy_pairing` `raw_adv` (hex) `raw_rssi` `raw_event_type` `raw_count` `model` `device_class` |
+| `outgoing/command` | no (a retained one is ignored) | `{"id","action","adapter","address","on"}` — `power` / `discoverable` / `discovery` (with `on`), `pair` / `cancel_pair` / `connect` / `disconnect` / `trust` / `untrust` / `block` / `unblock` / `remove` (with `address`) |
+| `incoming/reply` | no | `{"id","action","adapter","address","ok","detail"}` — BlueZ's error name and message when it refused |
+| `config`, `status`, `host` | yes | the runner's |
+| `incoming/state`, `incoming/detail`, `incoming/interface`, `Agent/*` | yes | `listening` (BlueZ reachable) or `partial` (kernel view only); `detail` says the controller count, BlueZ, the raw monitor and the peers heard |
+| `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test |
+| `incoming/telemetry` | no | the runner's 15 s tick |
 | `incoming/api` | yes | the plugin's self-description, as every plugin |
-| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter view: `SRC/gui/bluetooth/bluetooth.json` bound to the controller's fields, drawn by the OS "Device Consoles" display; kept by the runner (`panels=["bluetooth"]`) while the kernel answers for the controller (up or down), emptied when it goes (`panels_expire_after_s`) |
+| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter panel (`SRC/gui/bluetooth/bluetooth.json`), kept by the runner's panel book while the kernel answers for the controller, emptied when it goes (`panels_expire_after_s`) |
 
-The runner subscribes to its own `outgoing/#` (self test, `api_get`); the agent to `Device/+/+` only to clear stale retained fields; the runner's panel book subscribes to `Device/#` and `APK.audio/System/Gui/Panels/+`. Test: `PYTHONPATH=PODS/POD.THICK/DISCOVERY.Engine/SRC/RUNNER/python:contracts/python python3 -m unittest discover -s PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC -p '*test*.py'` (12 tests); the self test over the bus: publish `engaged` (retained) to `outgoing/selftest`, then `all` to `outgoing/selftest_run`.
+**A peer is heard, not listed.** BlueZ keeps device objects long after the device left (every bond,
+for ever), so a peer is restated only while its RSSI moves, it is connected, or the monitor caught
+one of its advertisements — within `peer_expire_s` (60 s).
+
+## Run, test
+
+```sh
+cd PODS/POD.THICK/DISCOVERY.Engine/SRC
+cargo test -p apkaudio-bluetooth                       # 26 tests: panels through the runner's Book, identity, peers, commands, decoding
+cargo clippy -p apkaudio-bluetooth --no-deps --all-targets -- -D warnings
+cargo run -q -p apkaudio-bluetooth --bin apk-bluetooth-list                 # what it would publish, no broker
+cargo run -q -p apkaudio-bluetooth --bin apk-bluetooth-list -- --self-test  # sysfs, BlueZ, monitor
+mosquitto_pub -t APK.audio/System/Protocols/bluetooth/outgoing/command -m '{"id":"1","action":"discovery","adapter":"hci0","on":true}'
+```
 
 More: [Documentation/](Documentation/README.md).
 

@@ -1,0 +1,27 @@
+# apkaudio-bluetooth — Bluetooth radios and everything they can hear, in Rust
+# (was apkaudio_bluetooth.py on the Python runner). BUILDS FROM ITS OWN
+# REPOSITORY (PLAN-3397.01); in the monorepo the engine workspace lists it as
+# `members/PLUGIN.BLUETOOTH` and its [patch] points git names at local source.
+[package]
+name = "apkaudio-bluetooth"
+version = "0.3.0"
+edition = "2024"
+
+[dependencies]
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
+rumqttc = "0.24"
+serde_json = "1"
+libc = "0.2"
+# BlueZ over the host's system bus (/run/dbus/system_bus_socket): adapters,
+# discovery, Device1 objects, pair/connect/trust. Pure Rust, blocking API.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[[bin]]
+name = "apk-bluetooth"
+path = "src/bin/apk-bluetooth.rs"
+
+# What the plugin would publish, printed, no broker (as apk-serial-com-list).
+[[bin]]
+name = "apk-bluetooth-list"
+path = "src/bin/apk-bluetooth-list.rs"

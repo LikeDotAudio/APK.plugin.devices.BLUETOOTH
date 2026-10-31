@@ -1,12 +1,16 @@
-# PLUGIN.BLUETOOTH — lists this host's Bluetooth controllers on the bus (sysfs only).
+# PLUGIN.BLUETOOTH — this host's Bluetooth radios and everything they can hear, on the bus.
 #     COMPOSE_PROFILES=baremetal docker compose -f 'PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/Docker/docker-compose.yml' up -d --build
+# Normally started with the other plugins, by node role:
+#     COMPOSE_PROFILES=discovery docker compose -f 'PODS/POD.THICK/DISCOVERY.Engine/Docker/docker-compose.yml' up -d
+# The image, the capability floor, the broker variables and the healthcheck are
+# the base service in DISCOVERY.Engine/Docker/plugin-base.yml; this file says
+# only what is THIS plugin's.
 
 name: apk-audio
 
-# IN THE POD (LOOSE-bluetooth-no-runtime): DISCOVERY.Engine's compose file
-# include:s this one, on the Python plugin image apk-plugins-python:local
-# (DISCOVERY.Engine/Docker/Dockerfile.python), which carries python3, paho and
-# apk_plugin_runner — the Python twin of the runner the Rust plugins link.
+# IN THE POD: DISCOVERY.Engine's compose file include:s this one. A Rust crate
+# since 2026-10-31 (it was apkaudio_bluetooth.py on apk-plugins-python:local):
+# the binary apk-bluetooth comes from the shared plugin image apk-plugins:local.
 x-apk-plugin: true
 
 # THE TWO SHARED VOLUMES (apk-audio-logs, mac-lookup-cache) are declared once,
@@ -20,25 +24,46 @@ services:
   bluetooth:
     extends:
       file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
-      service: plugin-host-python
+      service: plugin-host
     container_name: Plugin-BLUETOOTH
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
-      audio.apk.purpose: "Bluetooth host controllers listed on the bus"
-      audio.apk.purpose.what: "apkaudio_bluetooth.py on apk_plugin_runner (apk-plugins-python:local) reading /sys/class/bluetooth/hci* every scan_interval_s seconds and publishing each controller under APK.audio/System/Protocols/bluetooth/Device/<key> (the D2 identity of its BD address; hciN only when the address is unknown). No BlueZ, no D-Bus, no peripheral scan, no commands."
-      audio.apk.purpose.why: "Bluetooth controllers on the bench are otherwise invisible to the bus."
-    # The image mirrors the checkout under /src (Dockerfile.python).
-    command: ["python3", "/src/PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py"]
+      audio.apk.purpose: "Bluetooth radios and every peer they hear, on the bus"
+      audio.apk.purpose.what: "apk-bluetooth on host networking: each controller from /sys/class/bluetooth + HCIGETDEVINFO (state, bus, HCI counters) and BlueZ over the host system bus (power, discovery, bonds), published under APK.audio/System/Protocols/bluetooth/Device/<key>; every peer heard (BlueZ discovery held open, plus raw LE advertising reports off the HCI monitor channel) under Peer/<key>; pair/connect/trust/power/discovery verbs on outgoing/command, answered on incoming/reply."
+      audio.apk.purpose.why: "Bluetooth radios and the devices around a bench — mics, IEMs, controllers, beacons — are otherwise invisible to the bus."
+    command: ["apk-bluetooth"]
     profiles: [baremetal, discovery]
-    network_mode: "host"
-    # NO cap_add AND NO D-Bus SOCKET (LOOSE-bluetooth-readme-truth): the script
-    # reads sysfs files and asks the kernel HCIGETDEVINFO for each address (an
-    # HCI socket ioctl that needs no capability, only the host netns), so it keeps the
-    # base's cap_drop: [ALL]. Give them back with the code that would use them.
+    # ROOT, WITH EVERY CAPABILITY DROPPED BUT ONE. BlueZ's bus policy
+    # (/usr/share/dbus-1/system.d/bluetooth.conf) admits root and the HOST's
+    # `bluetooth` group; uid 1000 here is whoever uid 1000 is on the host, so a
+    # non-root container works on one box and not the next. Root in a container
+    # with cap_drop: ALL holds only what cap_add gives back.
+    user: "0:0"
+    # NET_RAW: the HCI monitor channel (src/hci.rs Monitor::open, btmon's
+    # source) — per-controller frame counts and every raw LE advertising
+    # report, including peers BlueZ filters out. Without it the plugin says
+    # `raw monitor off` in incoming/detail and runs on.
+    # NOT NET_ADMIN: nothing here writes the kernel's management channel —
+    # every verb goes through BlueZ on D-Bus.
+    cap_add: [NET_RAW]
+    # docker-default AppArmor denies the D-Bus `Hello` itself (verified
+    # 2026-10-31: "An AppArmor policy prevents this sender from sending this
+    # message"), so the system bus is unreachable under it.
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      # The host's system bus, for BlueZ (org.bluez). zbus finds it at the
+      # default address; absent, the plugin falls back to the kernel's view.
+      - type: bind
+        source: /run/dbus/system_bus_socket
+        target: /run/dbus/system_bus_socket
+        bind:
+          create_host_path: false
     environment:
       # The broker comes from the base (APK_BAREMETAL_MQTT_HOST, as every
       # plugin). The two below are laid over SRC/config.ini's [bluetooth] only
-      # when set; blank, the file's adapter = * and scan_interval_s = 5 stand.
+      # when set (Settings::load); blank, the file's adapter = * and
+      # scan_interval_s = 5 stand.
       APK_BT_ADAPTER: ${APK_BT_ADAPTER:-}  # * = every hci*; or hci0,hci1
       APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-}

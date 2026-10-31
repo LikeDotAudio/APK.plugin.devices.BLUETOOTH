@@ -96,6 +96,86 @@
               "font": 13
             }
           },
+          "bus": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Bus",
+              "Fr": "Bus",
+              "De": "Bus",
+              "Es": "Bus"
+            },
+            "value_default": "---",
+            "device_state": "bus",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "powered": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Powered",
+              "Fr": "Alimenté",
+              "De": "Eingeschaltet",
+              "Es": "Encendido"
+            },
+            "value_default": "---",
+            "device_state": "powered",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "discovering": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Discovering",
+              "Fr": "Recherche",
+              "De": "Suche",
+              "Es": "Buscando"
+            },
+            "value_default": "---",
+            "device_state": "discovering",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "peers": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Peers heard",
+              "Fr": "Pairs entendus",
+              "De": "Gehörte Geräte",
+              "Es": "Dispositivos oídos"
+            },
+            "value_default": "---",
+            "device_state": "peers",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "errors": {
+            "type": "_TextInput",
+            "label": {
+              "En": "HCI errors (rx/tx)",
+              "Fr": "Erreurs HCI (rx/tx)",
+              "De": "HCI-Fehler (rx/tx)",
+              "Es": "Errores HCI (rx/tx)"
+            },
+            "value_default": "---",
+            "device_state": "errors",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
           "last_online": {
             "type": "_TextInput",
             "label": {

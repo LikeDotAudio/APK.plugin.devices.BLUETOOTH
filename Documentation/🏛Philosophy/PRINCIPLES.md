@@ -8,28 +8,18 @@ rules live in the root: [Doctrine](../../../../../../Documentation/%F0%9F%8F%9BP
 
 | Principle | Kept by |
 |---|---|
-| **Read the host, ask nothing.** Adapters are found by listing `/sys/class/bluetooth/hci*` and reading each address and up/down (the sysfs `address` file, else the read-only `HCIGETDEVINFO` ioctl, whose `HCI_UP` flag is the status; an unknown address is left out, not published empty); no HCI command is sent and no device is paired or connected. | `discover_sysfs_adapters`, [`apkaudio_bluetooth.py:147`](../../SRC/apkaudio_bluetooth.py). |
-| **A plugin in Python is a plugin like any other.** It runs on `apk_plugin_runner`, the Python twin of `apk-plugin-runner`: the same retained config, last will (`incoming/state = unavailable`), telemetry, self test, `incoming/api` (so `GET /plugins` lists it), health file and stall watchdog, which every sweep's `tick()` arms. The runner is required, not optional: without it there is no plugin. | `_load_runner`, `main` → `runner.main(...)`, `run_sysfs_scan`, `self_test` in `apkaudio_bluetooth.py`; `DISCOVERY.Engine/SRC/RUNNER/python/apk_plugin_runner.py`. |
-| **Tunables live in config.ini; the environment may override.** `adapter` (`*` = every `hci*`, or a comma list) and `scan_interval_s` are `[bluetooth]` in `SRC/config.ini`; `APK_BT_ADAPTER` / `APK_BT_SCAN_INTERVAL` are laid over them BEFORE the runner publishes, so `bluetooth/config` says what it scans with. The broker is the base's. | `settings`, `overlay_environment`; [`SRC/config.ini`](../../SRC/config.ini); `environment:` in [`Docker/docker-compose.yml`](../../Docker/docker-compose.yml). |
-| **In the pod, on the Python plugin image.** The compose file carries `x-apk-plugin: true`, the engine's `include:` list names it, and it extends `plugin-host-python` (`apk-plugins-python:local`); `plugin-includes.sh` (run by `naming.sh`) fails if either changes alone. | top of [`Docker/docker-compose.yml`](../../Docker/docker-compose.yml); `DISCOVERY.Engine/Docker/Dockerfile.python`; `PODS/POD.manager/MANAGER.Docktor/K8/plugin-includes.sh`. |
-| **Unreachable is dead.** Controller fields are restated every sweep and never retained, so a controller that leaves sysfs, a stop and a `kill -9` all leave nothing behind; stale retained fields from older builds are cleared on connect. A stop says `idle`; a death says `error` through the last will. | `sweep`, `is_stale_retained` and the `Device/+/+` subscription in `on_connect`; `will_set`; `say_stopped`, the runner's stop hook (`runner.at_stop`) on SIGTERM. |
-| **The controller presents its own panel.** Each controller the kernel answers for has an adapter panel retained at `Gui/Panels/bluetooth-<key>`, presented by the runner (`panels=["bluetooth"]`, `apk_plugin_panels`) from `gui/`, so the OS draws it with no Bluetooth window and the plugin hand-publishes no panel; it is emptied when the controller stops saying online, after `panels_expire_after_s` of silence, and (left by a kill) after the runner's adopt grace. | `main` (`panels=[TOKEN]`), `last_online` in `sweep`; `SRC/apkaudio_bluetooth_panels_test.py` (`AdapterPanel`). |
-| **Identity is the BD address, never the kernel index.** A controller is filed under `Device/<key>`, `key` = `identity.device_id_for("bluetooth", None, <BD address>)` as one topic level (`bluetooth_AA_BB_CC_DD_EE_FF`); `hciN` is a boot-order accident, so it is the `adapter` field, and the key only when the kernel will not give the address. | `device_key`; `SRC/apkaudio_bluetooth_panels_test.py` (`Identity`). |
-| **Least privilege, named.** Host networking from the base, no capabilities and no D-Bus socket: reading sysfs needs neither. | no `cap_add`, no `volumes` in the compose file; `cap_drop: [ALL]` in `plugin-base.yml`. |
+| **The kernel decides what exists.** Controllers are the `hci*` sysfs lists; BlueZ and the monitor channel only add to them. An unknown address is left out, never published empty or all-zero. | `hci::controllers`, `controller_leaves` in `src/lib.rs`. |
+| **Unreachable is dead; a cache is a hint.** Nothing under `Device/` or `Peer/` is retained. A BlueZ device object alone is not a sighting: a peer is restated only while its RSSI moves, it is connected, or the monitor caught its advertisement, within `peer_expire_s`. Stale retained fields from older builds are cleared on connect. | `Heard`, `peer_views`, `is_stale_retained`; tests `a_cached_bluez_object_is_not_a_sighting`, `only_retained_non_empty_device_and_peer_fields_are_stale`. |
+| **Identity is the BD address, never the kernel index.** `Device/<key>` and `Peer/<key>`, `key` = the D2 identity (`bluetooth_AA_BB_CC_DD_EE_FF`); `hciN` is the `adapter` field. | `device_key`; test `the_key_is_the_contract_device_id_of_the_bd_address`. |
+| **Each source degrades alone.** No BlueZ → the kernel view, state `partial`, said in `incoming/detail`; no CAP_NET_RAW → `raw monitor off: …`; no controller → nothing to say. None stops the others. | the sweep in `run_bluetooth_agent`, `start_monitor`. |
+| **Verbs are asked, answered and never retained.** `outgoing/command` is acted on only when not retained, on its own thread, and every request — parsed or not — gets an `incoming/reply`. | `command::parse`, `command::execute`, the `Publish` arm in `run_bluetooth_agent`. |
+| **The controller presents its own panel.** The runner's panel book, from `gui/`; the plugin publishes leaves only. | `panels = [bluetooth]` in `src/bin/apk-bluetooth.rs`; tests `an_up_controller_presents_its_panel_bound_to_its_fields` and friends. |
+| **Tunables live in config.ini; the environment may override.** `adapter`, `scan_interval_s`, `panels_expire_after_s`, `discover`, `peer_expire_s`, `raw_monitor`; `APK_BT_ADAPTER`, `APK_BT_SCAN_INTERVAL` over the first two. | `Settings::from_ini_with`; `SRC/config.ini`. |
+| **Privilege, each grant named.** uid 0 (BlueZ's bus policy), `cap_add: NET_RAW` only (the monitor channel), the system bus socket, `apparmor:unconfined` (docker-default denies the D-Bus `Hello`). No NET_ADMIN: nothing writes the management channel. | `Docker/docker-compose.yml`, each with its reason. |
 
 ## Where the code bends a rule
 
-* None known: `adapter` is read (`settings` → `adapter_filter`), and controller fields are
-  unretained, so a death leaves none behind.
-
-## Kept by design (audit 2026-10-30)
-
-* **Compose `extends` DISCOVERY.Engine's `plugin-base.yml` (`plugin-host-python`), and the command
-  runs the script at its checkout path under `/src`.** The Python plugin image
-  (`DISCOVERY.Engine/Docker/Dockerfile.python`) mirrors the checkout under `/src` for every Python
-  plugin, with PYTHONPATH set to the runner and contracts there; one image, one layout. What this
-  repository controls — no runtime path climbed into another repository — is done (`_load_runner`,
-  `_load_contracts`).
-* **The panels are the runner's.** `panels=["bluetooth"]`: `apk_plugin_panels`, the twin of
-  `panels.rs`, presents them from `gui/`; this plugin publishes only `Device/<key>/<field>` leaves
-  (`model`, `last_online = -1` while up, empty when unverified).
+* **`config` on the bus is the file, not the overlay.** The Rust runner publishes the compiled-in
+  `config.ini`; `APK_BT_ADAPTER` / `APK_BT_SCAN_INTERVAL` are applied by `Settings::load`, so the
+  values actually used are in `incoming/detail` (`sweep every Ns`), not in `bluetooth/config`.
+  The Python runner laid them over before publishing.

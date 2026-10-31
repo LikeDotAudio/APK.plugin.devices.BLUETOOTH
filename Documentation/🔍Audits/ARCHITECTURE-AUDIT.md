@@ -1,6 +1,8 @@
 # 🔍 Architecture audit — PLUGIN.BLUETOOTH (2026-10-30)
 
 Audited against the APK.audio multi-repo architecture standard: coupling, boundaries, duplication, contracts.
+> **Superseded scope (2026-10-31):** this audit is of the Python build (`apkaudio_bluetooth.py`). The plugin is now the Rust crate `apkaudio-bluetooth` with BlueZ, the monitor channel and commands — see [ARCHITECTURE.md](../%F0%9F%A7%A9Manual%20and%20Artifacts/ARCHITECTURE.md). Kept as the record of what was audited.
+
 ← [Audits](INDEX.md) · Improvements: [🛣Roadmap/IMPROVEMENTS.md](../%F0%9F%9B%A3Roadmap/IMPROVEMENTS.md)
 
 ## Bounded context

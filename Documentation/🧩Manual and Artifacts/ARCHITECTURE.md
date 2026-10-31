@@ -1,85 +1,73 @@
 # PLUGIN.BLUETOOTH architecture
 
-One Python script, `SRC/apkaudio_bluetooth.py` (`apkaudio-bluetooth` 0.2.0, token `bluetooth`),
-on `apk_plugin_runner` (`DISCOVERY.Engine/SRC/RUNNER/python`, the Python twin of the runner
-crate): an agent that lists the host's Bluetooth controllers and publishes them to the MQTT bus. Not a Rust
-crate and not a member of the `DISCOVERY.Engine/SRC` workspace — `plugin-includes.sh` finds no
-`Cargo.toml` here and leaves it out by detection.
+One Rust crate, `apkaudio-bluetooth` 0.3.0 (token `bluetooth`), a member of the
+`DISCOVERY.Engine/SRC` workspace as `members/PLUGIN.BLUETOOTH`, on `apk-plugin-runner`. It
+replaced `SRC/apkaudio_bluetooth.py` (the Python runner, controllers only) on 2026-10-31 and keeps
+that script's controller contract leaf for leaf.
 
 ← [Manual and Artifacts](INDEX.md) · [Repo README](../../README.md)
 
 ## Use
 
 ```sh
-# on the host, from the checkout root: the runner and contracts come from PYTHONPATH (or
-# APK_PLUGIN_RUNNER_PATH / APK_CONTRACTS_PYTHON_PATH), never from a path climbed out of this repo
-export PYTHONPATH=PODS/POD.THICK/DISCOVERY.Engine/SRC/RUNNER/python:contracts/python
-pip install paho-mqtt   # or apt install python3-paho-mqtt
-MQTT_HOST=127.0.0.1 python3 PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py
+cd PODS/POD.THICK/DISCOVERY.Engine/SRC
+MQTT_HOST=127.0.0.1 cargo run -p apkaudio-bluetooth --bin apk-bluetooth
 mosquitto_sub -t 'APK.audio/System/Protocols/bluetooth/#' -v
+cargo run -q -p apkaudio-bluetooth --bin apk-bluetooth-list   # one sweep, printed, no broker
 ```
+
+On a desktop the BlueZ half answers as a user in the `bluetooth` group (or at the console); the
+monitor channel needs CAP_NET_RAW, so outside the container it reports `raw monitor off`.
+
+## Three sources, any of which may be missing
+
+| Source | Module | Needs | Gives |
+|---|---|---|---|
+| The kernel | `src/hci.rs` `controllers` | nothing (host netns) | which controllers exist (`/sys/class/bluetooth/hci*`, narrowed by `adapter`); per controller the `HCIGETDEVINFO` answer: address, `HCI_UP`, bus, MTUs and `hci_dev_stats` |
+| BlueZ | `src/bluez.rs` `Bluez::snapshot` | the host system bus socket, BlueZ's bus policy (root), no AppArmor in the way | `GetManagedObjects`: every `Adapter1` (power, discovery, alias, class, UUIDs) and `Device1` (RSSI, Tx power, name, appearance, UUIDs, manufacturer and service data, pairing state) |
+| The monitor channel | `src/hci.rs` `Monitor`, `RawBook` | CAP_NET_RAW | every HCI frame on every controller, counted; the last LE advertising report (legacy and extended) per address — including peers BlueZ never exports |
+
+The kernel decides which controllers are published; BlueZ and the monitor only add to them. The
+agent state is `listening` while BlueZ answers and `partial` while only the kernel does.
 
 ## Flow
 
-0. `runner.main` reads `SRC/config.ini` (`APK_PLUGIN_CONFIG` instead, if set), lays
-   `APK_BT_ADAPTER` / `APK_BT_SCAN_INTERVAL` over `[bluetooth]` (`overlay_environment`), and
-   starts its own session: last will `incoming/state = unavailable`, `config`/`status`/`host` and
-   `incoming/api` retained on every connect, `outgoing/#` for the self test and `api_get`,
-   `incoming/telemetry` and the health file every 15 s. `run_sysfs_scan` runs on its own thread;
-   it returning, raising or not ticking for 120 s exits the process (70 / 101 / 75).
-1. `discover_sysfs_adapters` lists `/sys/class/bluetooth/hci*` — narrowed to the names in
-   `adapter` (`settings` → `adapter_filter`; `*` or empty = all, the default) — and reads each controller's address:
-   a sysfs `address` file where the kernel has one, else the `HCIGETDEVINFO` ioctl on an HCI
-   socket (`hci_dev_info`, read-only, no capability). `00:00:00:00:00:00` (a controller that
-   never came up) counts as unknown. The same ioctl's `HCI_UP` flag is the controller's `up`
-   (None when the ioctl cannot be asked): listed in sysfs means only that it exists.
-2. `_load_runner` imports `apk_plugin_runner` from `APK_PLUGIN_RUNNER_PATH` or PYTHONPATH (the
-   image sets it); `_load_contracts` the same with `APK_CONTRACTS_PYTHON_PATH`. No fallback path into
-   DISCOVERY.Engine. Required. Topic roots come from `runner.module_topic(config, "bluetooth")`.
-3. The agent's own session (`runner.agent_client`, credentials from `APK_MQTT_USERNAME` /
-   `APK_MQTT_PASSWORD` when set). On every connect: `Scan/State = scanning` (retained), the
-   agent state `listening` (`incoming/state`, `Agent/*`, retained; restated every 30 s), one
-   `Scan/Log` line, and subscribes to `Device/+/+`: any retained non-empty field replayed there (left by an
-   older build or a killed one) is cleared with an empty retained payload (`is_stale_retained`).
-   The last will is `Scan/State = idle` (retained): `scanning`/`idle` are the scan-episode words, and the death is the runner's `incoming/state = unavailable`.
-4. Every `scan_interval_s` seconds (default 5) `sweep` re-lists the adapters and publishes,
-   NOT retained, `Device/<key>/last_online` first (`-1`, presence's ONLINE_NOW, while up;
-   empty when the ioctl failed, so nothing unverified stands; not said while down), then
-   `model`, `name`, `adapter` (the kernel index), `address` (left out while unknown, never
-   empty), `status` (`up` / `down` from `HCI_UP`, `unknown` when the ioctl failed) and
-   `device_class` (`HCI Controller`); a controller gone from sysfs is simply not restated, so
-   neither a removal, a stop nor a `kill -9` leaves a field behind.
-5. The adapter view is the RUNNER's (`panels=["bluetooth"]` in `main`; `apk_plugin_panels`,
-   the Python twin of apk-plugin-runner's `panels.rs`). Its panel book reads those leaves
-   (`device_depth: 1` in `gui/manifest.json`), binds `gui/bluetooth/bluetooth.json` and keeps
-   it RETAINED at `APK.audio/System/Gui/Panels/bluetooth-<key>`: emptied at once when
-   `last_online` stops saying online, after `panels_expire_after_s` (config.ini, 30 s) of
-   silence, and — for a panel an earlier process left that no controller claims — after the
-   runner's adopt grace. The plugin publishes no panel itself.
-6. `SIGTERM` (`docker stop`) or `SIGINT`: the runner calls `say_stopped` (registered with
-   `runner.at_stop`) — `Scan/State = idle`, awaited, disconnect — and exits 143; its
-   session's will then says `incoming/state = unavailable`.
+0. `main!` (runner): last will `incoming/state = unavailable`; `config`, `status`, `host` and
+   `incoming/api` retained; `outgoing/#` for the self test; telemetry and the health file;
+   `panels = [bluetooth]` registers `gui/`. `run_bluetooth_agent` runs on its own thread.
+1. `Settings::load`: `[bluetooth]` from the compiled-in `config.ini` (`APK_PLUGIN_CONFIG` instead,
+   if set), `APK_BT_ADAPTER` / `APK_BT_SCAN_INTERVAL` laid over it when not blank. A bad key is
+   named and the agent does not start.
+2. With `raw_monitor = on`, a thread binds the monitor channel and feeds `RawBook`; a refusal is
+   kept as the reason (`raw monitor off: …` in `incoming/detail`).
+3. Its own MQTT session, last will `Scan/State = idle` (retained). On every connect:
+   `Scan/State = scanning`, one `Scan/Log` line, the last agent state, and subscriptions to
+   `Device/+/+` and `Peer/+/+` (any retained non-empty field replayed there — an older build's or a
+   killed one's — is cleared, `is_stale_retained`) and `outgoing/command`.
+4. Every `scan_interval_s`: list the controllers; (re)connect BlueZ and take a snapshot (a failure
+   drops the connection and is retried next sweep); hold discovery open on every wanted, powered
+   controller (`SetDiscoveryFilter` Transport=auto, DuplicateData; `StartDiscovery`) — per
+   controller as last asked by a `discovery` command, else `discover`; prune the raw book; update
+   `Heard`; publish, NOT retained, every controller's leaves (`controller_leaves`, `last_online`
+   first) and every heard peer's (`peer_leaves`); restate the agent state when it changes or
+   every 30 s; `tick()`.
+5. `outgoing/command` (not retained) runs on its own thread — a pairing can take seconds — against
+   a fresh snapshot (`command::execute`) and answers on `incoming/reply`. Pairing registers no
+   agent: Just Works completes, a PIN-wanting pairing fails with BlueZ's reason.
+6. `SIGTERM`: the `at_stop` drain stops the discovery this process started, says
+   `Scan/State = idle` and disconnects; the runner exits 143.
 
-## On the bus (what the code publishes)
+## The adapter view
 
-| Topic under `APK.audio/System/Protocols/bluetooth` | Retained | What |
-|---|---|---|
-| `Scan/State` | yes | `scanning`; `idle` on a stop; `idle` (last will) on a death |
-| `Scan/Log` | no | one line per connect |
-| `Device/<key>/{last_online,model,name,adapter,address,status,device_class}` | no (restated every sweep) | one entry per selected host controller; stops arriving when it leaves sysfs, on stop and on a kill |
-| `config`, `status`, `host` | yes | the runner's, on every connect |
-| `incoming/state`, `incoming/detail`, `incoming/interface`, `Agent/*` | yes | `listening` (agent), `unavailable` (runner's will), `under_test` (withdrawn) |
-| `incoming/selftest`, `selftest_result`, `selftest_report` | yes | the self test (`self_test`: config, `adapter_filter`, `hci_dev_info` decode, panel template; `device`: sysfs lists controllers) |
-| `incoming/telemetry` | no | the runner's 15 s sample |
-| `incoming/api` | yes | the plugin's self-description, as every plugin |
-| `APK.audio/System/Gui/Panels/bluetooth-<key>` | yes | the adapter panel (name, BD address, status, class, last online), placement `Device_Consoles`; published by the runner's panel book, emptied when the controller goes |
+The runner's panel book (`panels = [bluetooth]`, `device_depth: 1`) watches `Device/<key>/…`, binds
+`gui/bluetooth/bluetooth.json` (name, BD address, status, class, bus, powered, discovering, peers
+heard, HCI errors, last online) and keeps it retained at `Gui/Panels/bluetooth-<key>`; empty
+`last_online` empties it, silence for `panels_expire_after_s` too. Peers live under `Peer/`, which
+the book does not watch.
 
-## Runtime
+## Identity
 
-`Docker/docker-compose.yml`: service `bluetooth`, container `Plugin-BLUETOOTH`, extends
-`plugin-host-python` from `DISCOVERY.Engine/Docker/plugin-base.yml` (image
-`apk-plugins-python:local`, `DISCOVERY.Engine/Docker/Dockerfile.python`), host network, no
-capabilities (the base's `cap_drop: [ALL]`) and no D-Bus socket, profiles `baremetal` and
-`discovery`, command `python3 /src/PODS/POD.THICK/PLUGINS/PLUGIN.BLUETOOTH/SRC/apkaudio_bluetooth.py`
-(the image mirrors the checkout under `/src`). Marked `x-apk-plugin: true` and include:d by the
-engine's compose file.
+`device_key`: `sanitize_segment(identity::device_id_for("bluetooth", None, <BD address>))` —
+`bluetooth_AA_BB_CC_DD_EE_FF` — for controllers and peers alike; the kernel index only for a
+controller whose address the kernel will not give. A random (private) LE address rotates, so such
+a peer reappears under a new key — that is what BlueZ sees too.
