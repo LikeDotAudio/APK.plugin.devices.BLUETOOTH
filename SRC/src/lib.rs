@@ -331,7 +331,11 @@ pub fn peer_sighting(p: &PeerView) -> Sighting {
         address: get("address"),
         address_type: get("address_type"),
         icon: get("icon"),
-        manufacturer: get("manufacturer"),
+        // The company id only: the raw manufacturer data rotates on many
+        // peers (Apple Continuity every few minutes), and in the record it
+        // would republish /record on every change (ROAD-3461). The raw map
+        // stays on the plugin's own Peer/…/manufacturer leaf.
+        manufacturer: get("company_id"),
         paired: get("paired"),
         connected: get("connected"),
         source: get("source"),
@@ -904,12 +908,18 @@ mod tests {
         assert_eq!(y.key, "bluetooth_11_22_33_44_55_66");
         assert!(pl[0].0.starts_with(&format!("Peer/{}/", y.key)));
         for (got, k) in [
-            (&y.name, "name"), (&y.address, "address"), (&y.address_type, "address_type"), (&y.icon, "icon"), (&y.manufacturer, "manufacturer"),
+            (&y.name, "name"), (&y.address, "address"), (&y.address_type, "address_type"), (&y.icon, "icon"), (&y.manufacturer, "company_id"),
             (&y.paired, "paired"), (&y.connected, "connected"), (&y.source, "source"), (&y.adapter, "adapter"),
         ] {
             assert_eq!(got, &v(&pl, k), "bluetoothPeer.{k}");
         }
-        assert_eq!((y.source.as_deref(), y.connected.as_deref(), y.manufacturer.as_deref()), (Some("bluez"), Some("true"), Some(r#"{"0x004c":"0102"}"#)));
+        assert_eq!((y.source.as_deref(), y.connected.as_deref(), y.manufacturer.as_deref()), (Some("bluez"), Some("true"), Some("0x004c")));
+        // ROAD-3461: rotated manufacturer data from the same company is not a
+        // new record (the raw map stays on the Peer/… leaf).
+        let mut rotated = b.clone();
+        rotated.manufacturer = vec![(0x004c, vec![9, 9, 9])];
+        let rs = peer_sighting(&PeerView { bluez: Some(rotated), ..view.clone() });
+        assert_eq!(serde_json::to_value(&rs.extra).unwrap(), serde_json::to_value(&ps.extra).unwrap());
         let mut louder = b;
         louder.rssi = Some(-41);
         let later = peer_sighting(&PeerView { bluez: Some(louder), last_seen: 9, online_since: 1, ..view });
