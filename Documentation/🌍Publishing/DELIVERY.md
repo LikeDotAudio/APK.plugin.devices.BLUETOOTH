@@ -32,6 +32,12 @@ the broker; no URL of its own.
   against the SDK's `runner/python` and `contracts/python` checked out at `ref: sdk-v0.9`, the
   first tag carrying both (PLAN-3432.01). Reproduced 2026-10-31 with the tag alone: 12 pass.
 * No registry, no image.
+* GATT views are hardware-gated. They need BlueZ/D-Bus access in the plugin and an adapter
+  that is UP with peripherals in range. On APK-Shop the adapter (MediaTek MT7925, USB
+  0489:e14f) fails its firmware load (`Failed to send wmt patch dwnld (-110)`, kernel log since
+  2026-10-25). `rfkill unblock` + `hciconfig hci0 up` and a `btusb`/`btmtk` reload both time
+  out (2026-10-31), so it needs a full power-off, or a USB dongle as hci1. The adapter panel
+  (ed88467) is done. (Was roadmap loose end LOOSE-device-panel-gaps, Bluetooth half.)
 
 ## Delivered from the 2026-10-30 audit
 
