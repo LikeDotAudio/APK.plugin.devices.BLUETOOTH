@@ -31,10 +31,12 @@
 //! is connected, or the monitor caught one of its advertisements.
 //! Retained fields an older build left are cleared on connect.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use apkaudio_contracts::device_publish::Sighting;
+use apkaudio_contracts::device_record::{DeviceRecordExtra, DeviceRecordExtraBluetoothController, DeviceRecordExtraBluetoothPeer};
 use apkaudio_contracts::presence::{ONLINE_NOW, Presence};
 use rumqttc::{Event, LastWill, Packet, QoS};
 use serde_json::{Value, json};
@@ -276,15 +278,70 @@ pub struct PeerView {
     pub online_since: u64,
 }
 
-/// One peer's leaves, relative to the module root. Only what is known is said.
+/// The value of the leaf named `leaf` (the last topic segment) in a leaf
+/// list — so a record's extra carries exactly what the private leaf says.
+fn leaf(leaves: &[(String, String)], leaf: &str) -> Option<String> {
+    leaves.iter().find(|(t, _)| t.rsplit('/').next() == Some(leaf)).map(|(_, v)| v.clone())
+}
+
+/// The topic segment a leaf list is filed under (`{Device|Peer}/{key}/{field}`).
+fn filed_under(leaves: &[(String, String)]) -> String {
+    leaves.first().and_then(|(t, _)| t.rsplit('/').nth(1)).unwrap_or_default().to_string()
+}
+
+/// A controller as the runner's presence (ROAD-3437 step 3): identity is its
+/// BD address carried as the serial (the kernel index when it has none),
+/// `extra.bluetoothController` its leaves verbatim — `leaves` are
+/// [`controller_leaves`] for it this sweep. The frame counters and `peers`
+/// are left out so the record does not tick every sweep.
+pub fn controller_sighting(c: &hci::Controller, leaves: &[(String, String)]) -> Sighting {
+    let get = |k: &str| leaf(leaves, k);
+    let extra = DeviceRecordExtraBluetoothController {
+        key: filed_under(leaves),
+        adapter: get("adapter"),
+        name: get("name"),
+        address: get("address"),
+        status: get("status"),
+        powered: get("powered"),
+        discovering: get("discovering"),
+        bus: get("bus"),
+        bluez: get("bluez"),
+        errors: get("errors"),
+    };
+    let address = if c.address.is_empty() || c.address.eq_ignore_ascii_case(hci::NO_ADDRESS) { c.adapter.as_str() } else { c.address.as_str() };
+    let serial = if address == c.adapter { "" } else { address };
+    Sighting::new(TOKEN, address)
+        .class("Bluetooth Controller")
+        .made_by("", &get("model").unwrap_or_default())
+        .serial(serial)
+        .extra(DeviceRecordExtra { bluetooth_controller: Some(extra), ..Default::default() })
+}
+
 /// A heard peer as the runner's presence (contracts/DISCOVERY-LIFECYCLE.md):
 /// identity is its BD address, carried as the serial so the D2 id never moves
-/// with the adapter. The engine learns of the peer here, not from `Peer/…`.
-pub fn peer_sighting(p: &PeerView) -> apkaudio_contracts::device_publish::Sighting {
-    let mut s = apkaudio_contracts::device_publish::Sighting::new("bluetooth", &p.address)
+/// with the adapter. The engine learns of the peer here, not from `Peer/…`:
+/// `extra.bluetoothPeer` is its leaves verbatim (rssi, tx_power and the raw
+/// report left out — they move every sweep). Notes and model carry no RSSI.
+pub fn peer_sighting(p: &PeerView) -> Sighting {
+    let leaves = peer_leaves(p);
+    let get = |k: &str| leaf(&leaves, k);
+    let extra = DeviceRecordExtraBluetoothPeer {
+        key: filed_under(&leaves),
+        name: get("name"),
+        address: get("address"),
+        address_type: get("address_type"),
+        icon: get("icon"),
+        manufacturer: get("manufacturer"),
+        paired: get("paired"),
+        connected: get("connected"),
+        source: get("source"),
+        adapter: get("adapter"),
+    };
+    let mut s = Sighting::new("bluetooth", &p.address)
         .class("Bluetooth peer")
         .serial(&p.address)
-        .notes(&format!("heard on {}", p.adapter));
+        .notes(&format!("heard on {}", p.adapter))
+        .extra(DeviceRecordExtra { bluetooth_peer: Some(extra), ..Default::default() });
     if let Some(name) = p.bluez.as_ref().map(|b| if b.alias.is_empty() { b.name.clone() } else { b.alias.clone() }).filter(|n| !n.is_empty()) {
         s = s.made_by("", &name);
     }
@@ -293,9 +350,10 @@ pub fn peer_sighting(p: &PeerView) -> apkaudio_contracts::device_publish::Sighti
 
 /// The D2 id of a peer that is no longer heard, from its address alone.
 pub fn peer_gone_id(address: &str) -> String {
-    apkaudio_contracts::device_publish::Sighting::new("bluetooth", "").serial(address).device_id()
+    Sighting::new("bluetooth", "").serial(address).device_id()
 }
 
+/// One peer's leaves, relative to the module root. Only what is known is said.
 pub fn peer_leaves(p: &PeerView) -> Vec<(String, String)> {
     let key = device_key(&p.adapter, &p.address);
     let mut out: Vec<(String, String)> = Vec::new();
@@ -626,6 +684,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
     }
 
     let mut heard = Heard::default();
+    let mut controllers_known: HashSet<String> = HashSet::new();
     let mut presence = Presence::new();
     let mut said: Option<(String, Instant)> = None;
     let mut bluez_why = String::new();
@@ -698,17 +757,21 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         // The runner's presence (ROAD-3437): seen for every peer heard this
         // sweep, gone for one that stopped. No detail prefix: nothing under
         // Peer/ is retained here (UNREACHABLE IS DEAD, above).
-        for v in &views {
+        // A peer at one of this box's own controller addresses (hci1 hearing
+        // hci0) would share the controller's id; the controller is the record.
+        let own = |a: &str| controllers.iter().any(|c| c.address.eq_ignore_ascii_case(a));
+        for v in views.iter().filter(|v| !own(&v.address)) {
             apk_plugin_runner::presence::seen(&peer_sighting(v), None);
         }
         for gone in known.iter().chain(adv.keys()).filter(|a| !live.contains(a)) {
-            if presence.knows(gone) {
+            if presence.knows(gone) && !own(gone) {
                 apk_plugin_runner::presence::gone(&peer_gone_id(gone));
             }
             presence.forget(gone);
         }
 
         let mut leaves = Vec::new();
+        let mut controllers_now: HashSet<String> = HashSet::new();
         for c in &controllers {
             let adapter = snap.as_ref().and_then(|s| s.adapters.iter().find(|a| a.adapter == c.adapter));
             let bonds: Vec<String> = snap
@@ -722,8 +785,20 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                 })
                 .unwrap_or_default();
             let heard_here = views.iter().filter(|v| v.adapter == c.adapter).count();
-            leaves.extend(controller_leaves(c, adapter, tally.get(&c.adapter), heard_here, &bonds));
+            let these = controller_leaves(c, adapter, tally.get(&c.adapter), heard_here, &bonds);
+            // Every controller the kernel answers for (up or down) is sighted
+            // each sweep (ROAD-3437 step 3); unknown is not verified, so not.
+            if c.up.is_some() {
+                let sighting = controller_sighting(c, &these);
+                apk_plugin_runner::presence::seen(&sighting, None);
+                controllers_now.insert(sighting.device_id());
+            }
+            leaves.extend(these);
         }
+        for gone in controllers_known.difference(&controllers_now) {
+            apk_plugin_runner::presence::gone(gone);
+        }
+        controllers_known = controllers_now;
         for v in &views {
             leaves.extend(peer_leaves(v));
         }
@@ -787,6 +862,60 @@ mod tests {
         assert_eq!(seen, peer_gone_id("AA:BB:CC:DD:EE:FF"));
         assert_eq!(peer_sighting(&view("hci0")).protocol, "bluetooth");
     }
+    /// ROAD-3437 step 3: a controller's and a peer's record extra is their
+    /// private leaves verbatim, keyed by the segment they are filed under;
+    /// a controller is said gone under the id it was sighted under; nothing
+    /// in a peer's record moves with its RSSI.
+    #[test]
+    fn the_record_extras_are_the_leaves_verbatim() {
+        let v = |l: &[(String, String)], k: &str| l.iter().find(|(t, _)| t.ends_with(&format!("/{k}"))).map(|(_, v)| v.clone());
+        let c = hci::Controller {
+            info: Some(hci::DevInfo { bus: "USB", err_rx: 1, err_tx: 2, ..Default::default() }),
+            ..hci::Controller { adapter: "hci0".into(), address: "AA:BB:CC:DD:EE:FF".into(), up: Some(true), info: None }
+        };
+        let a = bluez::Adapter { adapter: "hci0".into(), alias: "bench".into(), powered: Some(true), discovering: Some(false), ..Default::default() };
+        let cl = controller_leaves(&c, Some(&a), None, 3, &[]);
+        let s = controller_sighting(&c, &cl);
+        let x = s.extra.as_ref().and_then(|e| e.bluetooth_controller.clone()).expect("bluetoothController");
+        assert_eq!(x.key, "bluetooth_AA_BB_CC_DD_EE_FF");
+        assert_eq!(cl[0].0, format!("Device/{}/last_online", x.key));
+        for (got, k) in [
+            (&x.adapter, "adapter"), (&x.name, "name"), (&x.address, "address"), (&x.status, "status"), (&x.powered, "powered"),
+            (&x.discovering, "discovering"), (&x.bus, "bus"), (&x.bluez, "bluez"), (&x.errors, "errors"),
+        ] {
+            assert_eq!(got, &v(&cl, k), "bluetoothController.{k}");
+        }
+        assert_eq!((x.name.as_deref(), x.powered.as_deref(), x.errors.as_deref()), (Some("bench (hci0)"), Some("true"), Some("1/2")));
+        assert_eq!((s.device_class.as_str(), s.model.as_str()), ("Bluetooth Controller", MODEL));
+        assert_eq!(s.device_id(), peer_gone_id("AA:BB:CC:DD:EE:FF"), "gone names the id the controller was sighted under");
+        // More peers heard is not a new record.
+        assert_eq!(serde_json::to_value(&controller_sighting(&c, &controller_leaves(&c, Some(&a), None, 9, &[])).extra).unwrap(), serde_json::to_value(&s.extra).unwrap());
+
+        let mut b = peer(Some(-60), Some(true));
+        b.name = "Keys".into();
+        b.address_type = "public".into();
+        b.icon = "input-keyboard".into();
+        b.paired = Some(true);
+        b.manufacturer = vec![(0x004c, vec![1, 2])];
+        let view = PeerView { address: b.address.clone(), adapter: "hci0".into(), bluez: Some(b.clone()), raw: None, last_seen: 5, online_since: 1 };
+        let pl = peer_leaves(&view);
+        let ps = peer_sighting(&view);
+        let y = ps.extra.clone().and_then(|e| e.bluetooth_peer).expect("bluetoothPeer");
+        assert_eq!(y.key, "bluetooth_11_22_33_44_55_66");
+        assert!(pl[0].0.starts_with(&format!("Peer/{}/", y.key)));
+        for (got, k) in [
+            (&y.name, "name"), (&y.address, "address"), (&y.address_type, "address_type"), (&y.icon, "icon"), (&y.manufacturer, "manufacturer"),
+            (&y.paired, "paired"), (&y.connected, "connected"), (&y.source, "source"), (&y.adapter, "adapter"),
+        ] {
+            assert_eq!(got, &v(&pl, k), "bluetoothPeer.{k}");
+        }
+        assert_eq!((y.source.as_deref(), y.connected.as_deref(), y.manufacturer.as_deref()), (Some("bluez"), Some("true"), Some(r#"{"0x004c":"0102"}"#)));
+        let mut louder = b;
+        louder.rssi = Some(-41);
+        let later = peer_sighting(&PeerView { bluez: Some(louder), last_seen: 9, online_since: 1, ..view });
+        assert_eq!((serde_json::to_value(&later.extra).unwrap(), later.notes.clone(), later.model.clone()), (serde_json::to_value(&ps.extra).unwrap(), ps.notes.clone(), ps.model.clone()));
+    }
+
     use apk_plugin_runner::panels;
 
     const KEY: &str = "bluetooth_AA_BB_CC_DD_EE_FF";
