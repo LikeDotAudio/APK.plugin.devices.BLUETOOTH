@@ -11,12 +11,15 @@ Python runner, which listed controllers only).
 
 | | |
 |---|---|
-| **Recipe** | `Docker/docker-compose.yml` — service `bluetooth`, container `Plugin-BLUETOOTH`, profiles `baremetal`, `discovery`; in the pod (`x-apk-plugin: true`, include:d by `DISCOVERY.Engine`), extending `plugin-host` — image `apk-plugins:local` from `DISCOVERY.Engine/Docker/Dockerfile` |
-| **Source** | `SRC/` — crate `apkaudio-bluetooth` 0.3.0, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.BLUETOOTH`); bins `apk-bluetooth` (`apk_plugin_runner::main!(token = "bluetooth", …, panels = [bluetooth])`) and `apk-bluetooth-list` (what it would publish, printed; `--self-test` for the device-depth self test) |
-| **Modules** | `src/hci.rs` sysfs + `HCIGETDEVINFO` + the monitor channel · `src/bluez.rs` BlueZ over D-Bus (`zbus`, blocking) · `src/command.rs` `outgoing/command` · `src/lib.rs` settings, topics, the sweep · `src/self_test.rs` |
-| **Privilege** | uid 0 with `cap_drop: ALL` + `cap_add: NET_RAW` (the monitor channel); the host's `/run/dbus/system_bus_socket` bound in; `apparmor:unconfined` (docker-default denies D-Bus). Why each, in the compose file |
-| **Talks to** | the MQTT broker; BlueZ (`org.bluez`) on the host system bus; the kernel (sysfs, HCI sockets) |
-| **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v0.9` (cargo test + clippy, api shape, compose config) |
+| **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it runs a binary from the shared plugin image built by `PODS/POD.THICK/DISCOVERY.Engine/Docker/Dockerfile`, extending `plugin-host` in `DISCOVERY.Engine/Docker/plugin-base.yml` |
+| **Source** | `SRC/` — crate `apkaudio-bluetooth` 0.3.0, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.BLUETOOTH`) that also builds from this repository alone; bins `apk-bluetooth` (`apk_plugin_runner::main!(token = "bluetooth", lib = apkaudio_bluetooth, run = […], panels = [bluetooth])`) and `apk-bluetooth-list` (what it would publish, printed; `--self-test` for the device-depth self test). Modules: `src/hci.rs` (sysfs, `HCIGETDEVINFO`, the monitor channel), `src/bluez.rs` (BlueZ over D-Bus, `zbus` blocking), `src/command.rs`, `src/lib.rs`, `src/self_test.rs` |
+| **Container** | `Plugin-BLUETOOTH`, command `apk-bluetooth`, **user 0:0**, `apparmor:unconfined` (docker-default denies D-Bus), the host's `/run/dbus/system_bus_socket` bound in — why each, in the compose file |
+| **Profile** | `baremetal`, `discovery` |
+| **Network** | host (HCI sockets are per network namespace) |
+| **Capability** | `NET_RAW`, for the HCI monitor channel only (`cap_drop: ALL` from the base) |
+| **Talks to** | the broker; BlueZ (`org.bluez`) on the host system bus; the kernel (sysfs, HCI sockets) |
+| **Bus token** | `bluetooth` |
+| **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v0.9` (cargo test + clippy alone, api shape, compose config) |
 
 ## On the bus
 
