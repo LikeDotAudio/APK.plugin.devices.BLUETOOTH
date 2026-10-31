@@ -29,9 +29,8 @@ the broker; no URL of its own.
 ## Not automated
 
 * CI: `.github/workflows/ci.yml` is the Python twin's (no `cargo`): it runs `SRC/*test*.py`
-  against the SDK's `runner/python` and `contracts/python` checked out at `ref: sdk-v0.5`, so it
-  is red today: `sdk-v0.5` has no `apk_plugin_panels.py` (`sdk-v0.7` and `sdk-v0.8` have), and no
-  SDK tag up to `sdk-v0.8` carries `contracts/python` (checked 2026-10-31).
+  against the SDK's `runner/python` and `contracts/python` checked out at `ref: sdk-v0.9`, the
+  first tag carrying both (PLAN-3432.01). Reproduced 2026-10-31 with the tag alone: 12 pass.
 * No registry, no image.
 
 ## Delivered from the 2026-10-30 audit
@@ -46,3 +45,4 @@ Part of the Python plugin image (`apk-plugins-python:local`, DISCOVERY.Engine) a
 - **Shared volumes included** — compose includes `plugin-volumes.yml`; `docker compose config` byte-identical.
 
 Tested: `PYTHONPATH=…/RUNNER/python:contracts/python python3 -m unittest discover -s SRC -p '*test*.py'` — 12 passed; `self_test('self')` verdict pass (4 pass, 1 skipped: no sysfs device check at self depth).
+- **CI on `sdk-v0.9`** (PLAN-3432.01) — `.github/workflows/ci.yml` checks out `APK.plugin.SDK` at `ref: sdk-v0.9`, which ships `contracts/python` beside `runner/python` (with `apk_plugin_panels.py`). Verified 2026-10-31: `git archive HEAD` plus a clone of `sdk-v0.9` alone, the workflow's command (`APK_PLUGIN_RUNNER_PATH=.sdk/runner/python APK_CONTRACTS_PYTHON_PATH=.sdk/contracts/python python3 -m unittest discover -s SRC -p '*test*.py'`) — 12 pass. Goes green on GitHub once this commit is pushed.
