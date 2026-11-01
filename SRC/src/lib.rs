@@ -548,6 +548,9 @@ fn start_monitor(book: Arc<Mutex<hci::RawBook>>, state: Arc<Mutex<String>>) {
         loop {
             match monitor.next(&mut buf) {
                 Ok((op, index, len)) => {
+                    // TRAFFIC, counted for the loopback telemetry (ROAD-3478):
+                    // one frame off the kernel's HCI monitor channel.
+                    apk_plugin_runner::loopback::packet_received();
                     book.lock().unwrap_or_else(|e| e.into_inner()).observe(op, index, &buf[..len], Instant::now())
                 }
                 Err(why) => {
@@ -572,6 +575,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("🛑 [bluetooth] {why}");
+            apk_plugin_runner::loopback::fatal(why);
             return;
         }
     };
@@ -618,15 +622,15 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                 |event| match event {
                     Event::Incoming(Packet::ConnAck(_)) => {
                         // `scanning` on every connect, after the will a reconnect re-arms.
-                        let _ = client.try_publish(scan_state.clone(), QoS::AtLeastOnce, true, "scanning");
-                        let _ = client.try_publish(
+                        apk_plugin_runner::loopback::published(client.try_publish(scan_state.clone(), QoS::AtLeastOnce, true, "scanning").is_ok());
+                        apk_plugin_runner::loopback::published(client.try_publish(
                             format!("{root}/Scan/Log"),
                             QoS::AtMostOnce,
                             false,
                             format!("Bluetooth sweep active, every {interval}s"),
-                        );
+                        ).is_ok());
                         for (topic, payload, retain) in lock(&agent_state).iter() {
-                            let _ = client.try_publish(topic.clone(), QoS::AtLeastOnce, *retain, payload.clone());
+                            apk_plugin_runner::loopback::published(client.try_publish(topic.clone(), QoS::AtLeastOnce, *retain, payload.clone()).is_ok());
                         }
                         // The broker replays anything retained under these;
                         // the handler below clears it.
@@ -637,7 +641,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                     Event::Incoming(Packet::Publish(p)) => {
                         if is_stale_retained(&root, &p.topic, p.retain, &p.payload) {
                             eprintln!("🧹 [bluetooth] clearing stale retained {}", p.topic);
-                            let _ = client.try_publish(p.topic.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new());
+                            apk_plugin_runner::loopback::published(client.try_publish(p.topic.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new()).is_ok());
                         } else if p.topic == command_topic && !p.retain {
                             let client = client.clone();
                             let reply_topic = reply_topic.clone();
@@ -659,7 +663,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                                         }
                                     }
                                 };
-                                let _ = client.publish(reply_topic, QoS::AtLeastOnce, false, answer.to_string());
+                                apk_plugin_runner::loopback::published(client.publish(reply_topic, QoS::AtLeastOnce, false, answer.to_string()).is_ok());
                             });
                         }
                     }
@@ -681,7 +685,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                     let _ = bz.stop_discovery(&path);
                 }
             }
-            let _ = client.publish(scan_state, QoS::AtLeastOnce, true, "idle");
+            apk_plugin_runner::loopback::published(client.publish(scan_state, QoS::AtLeastOnce, true, "idle").is_ok());
             std::thread::sleep(Duration::from_millis(300));
             let _ = client.disconnect();
         });
@@ -708,6 +712,8 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         let bz = lock(&bus).clone();
         let snap = match bz.as_ref().map(|b| b.snapshot()) {
             Some(Ok(s)) => {
+                // TRAFFIC (ROAD-3478): BlueZ answered this sweep's snapshot.
+                apk_plugin_runner::loopback::packet_received();
                 bluez_why.clear();
                 Some(s)
             }
@@ -807,7 +813,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
             leaves.extend(peer_leaves(v));
         }
         for (topic, payload) in leaves {
-            let _ = client.publish(format!("{root}/{topic}"), QoS::AtMostOnce, false, payload);
+            apk_plugin_runner::loopback::published(client.publish(format!("{root}/{topic}"), QoS::AtMostOnce, false, payload).is_ok());
         }
 
         // The agent state, restated every RESTATE or when it changes.
@@ -831,7 +837,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
             match report.and_then(|r| r.on(controllers.iter().map(|c| c.adapter.clone())).publications()) {
                 Ok(entries) => {
                     for (topic, payload, retain) in &entries {
-                        let _ = client.publish(topic.clone(), QoS::AtLeastOnce, *retain, payload.clone());
+                        apk_plugin_runner::loopback::published(client.publish(topic.clone(), QoS::AtLeastOnce, *retain, payload.clone()).is_ok());
                     }
                     *lock(&agent_state) = entries;
                 }
@@ -848,6 +854,18 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The manifest the binary compiles in parses, declares the loopback port
+    /// and lists every key of config.ini's [bluetooth] as read (ROAD-3478).
+    #[test]
+    fn the_compiled_in_manifest_parses_and_reads_every_config_key() {
+        let manifest = apkaudio_contracts::embedded_manifest!().expect("agent.toml parses");
+        assert_eq!(manifest.name, "bluetooth");
+        assert_eq!(manifest.telemetry_port, 8195);
+        let config = apk_plugin_runner::ini_to_json(include_str!("../config.ini"));
+        let keys: Vec<&str> = config["bluetooth"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(manifest.unread_config_keys(keys), Some(0), "a [bluetooth] key nothing reads");
+    }
 
     /// ROAD-3437: the id a peer is said gone under is the id it was seen under,
     /// whichever adapter heard it, or presence would keep it online for ever.

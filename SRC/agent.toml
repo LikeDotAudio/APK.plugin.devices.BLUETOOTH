@@ -1,0 +1,36 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+#
+# WHAT THIS AGENT IS, compiled into apk-bluetooth by `manifest = "agent.toml"`
+# in src/bin/apk-bluetooth.rs (apkaudio_contracts::embedded_manifest!,
+# ROAD-3478). Not read at run time: the image carries the binary, not this file.
+
+[agent]
+name = "bluetooth"
+kind = "protocol"
+title = "Bluetooth controllers and peers"
+status = "live"
+summary = "This host's Bluetooth controllers (sysfs), what BlueZ knows of them and every peer they hear (D-Bus and the raw HCI monitor), and pair / power / discovery commands carried out through BlueZ."
+
+[telemetry]
+# GET /status and GET /telemetry on 127.0.0.1:8195 (host networking, so this
+# is the node's loopback and NODE.BareMetal's supervisor reads it). The input
+# is the host itself, so a PACKET is one frame read off the kernel's HCI
+# monitor channel (lib.rs start_monitor, raw_monitor = on) or one answered
+# BlueZ D-Bus snapshot per sweep (lib.rs run_bluetooth_agent, `Some(Ok(s))`).
+# The sysfs controller read is not counted. `running` until the first,
+# `serving` after; `failed` when config.ini's [bluetooth] does not parse.
+# APK_TELEMETRY_PORT moves it; 0 turns it off.
+port = 8195
+
+[config]
+# Every key of config.ini's [bluetooth] that code reads: `raise`,
+# `presence_protocols`, `presence_inactive_after_s` and `panels_expire_after_s`
+# by apk-plugin-runner (panels_expire_after_s also checked against the sweep in
+# Settings::from_ini_with); `adapter`, `scan_interval_s`, `discover`,
+# `peer_expire_s` and `raw_monitor` by Settings::from_ini_with. A key added
+# there and not here is counted in `unread_config_keys`.
+reads = [
+    "raise", "presence_protocols", "presence_inactive_after_s", "panels_expire_after_s",
+    "adapter", "scan_interval_s", "discover", "peer_expire_s", "raw_monitor",
+]

@@ -6,5 +6,9 @@
 //! `outgoing/selftest_run`, keeps the health file and stops cleanly on
 //! SIGTERM; `panels = [bluetooth]`: every controller presents its own panel,
 //! retained at `APK.audio/System/Gui/Panels/bluetooth-<key>` (`device_depth: 1`).
+//!
+//! `manifest = "agent.toml"` (ROAD-3478): the manifest is compiled in, and the
+//! runner serves `GET /status` / `GET /telemetry` on 127.0.0.1:8195 — `running`
+//! until the first HCI monitor frame or BlueZ snapshot, `serving` after.
 
-apk_plugin_runner::main!(token = "bluetooth", lib = apkaudio_bluetooth, run = [run_bluetooth_agent], panels = [bluetooth]);
+apk_plugin_runner::main!(token = "bluetooth", lib = apkaudio_bluetooth, run = [run_bluetooth_agent], panels = [bluetooth], manifest = "agent.toml");
