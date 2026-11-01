@@ -48,3 +48,6 @@ In the pod: `DISCOVERY.Engine/Docker/docker-compose.yml` include:s it, and the `
 
 * CI: `.github/workflows/ci.yml` → the SDK's `plugin-ci.yml@sdk-v0.9`.
 * No registry, no image of its own.
+
+## Releases
+- **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — on `sdk-v2.0` (contracts 2.0.0); every manifest says 2.0.0; GitHub release `v2.0.0`.

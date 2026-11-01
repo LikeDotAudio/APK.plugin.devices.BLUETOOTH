@@ -4,7 +4,7 @@
 # `members/PLUGIN.BLUETOOTH` and its [patch] points git names at local source.
 [package]
 name = "apkaudio-bluetooth"
-version = "0.3.0"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
