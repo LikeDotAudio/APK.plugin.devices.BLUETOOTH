@@ -5,6 +5,9 @@
   },
   "bluetooth": {
     "device_depth": 1,
-    "tree": "7_Device_Consoles"
+    "tree": "7_Device_Consoles",
+    "bim": {
+      "part": "protocol/bluetooth"
+    }
   }
 }
