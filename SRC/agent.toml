@@ -28,9 +28,9 @@ port = 8195
 # `presence_protocols`, `presence_inactive_after_s` and `panels_expire_after_s`
 # by apk-plugin-runner (panels_expire_after_s also checked against the sweep in
 # Settings::from_ini_with); `adapter`, `scan_interval_s`, `discover`,
-# `peer_expire_s` and `raw_monitor` by Settings::from_ini_with. A key added
+# `peer_expire_s`, `raw_monitor` and `company_ids_file` by Settings::from_ini_with. A key added
 # there and not here is counted in `unread_config_keys`.
 reads = [
     "raise", "presence_protocols", "presence_inactive_after_s", "panels_expire_after_s",
-    "adapter", "scan_interval_s", "discover", "peer_expire_s", "raw_monitor",
+    "adapter", "scan_interval_s", "discover", "peer_expire_s", "raw_monitor", "company_ids_file",
 ]

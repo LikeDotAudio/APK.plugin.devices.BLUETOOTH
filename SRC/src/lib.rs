@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 
 pub mod bluez;
 pub mod command;
+pub mod companies;
 pub mod hci;
 pub mod self_test;
 
@@ -68,6 +69,8 @@ pub struct Settings {
     pub discover: bool,
     pub peer_expire: Duration,
     pub raw_monitor: bool,
+    /// A company-id TSV laid over the compiled-in SIG registry (src/companies.rs); `None` = the seed only.
+    pub company_ids_file: Option<String>,
 }
 
 fn switch(key: &str, value: &str) -> Result<bool, String> {
@@ -120,6 +123,7 @@ impl Settings {
             discover: switch("discover", keys.get("discover").ok_or("config.ini declares no discover")?)?,
             peer_expire: Duration::from_secs(peer_expire),
             raw_monitor: switch("raw_monitor", keys.get("raw_monitor").ok_or("config.ini declares no raw_monitor")?)?,
+            company_ids_file: keys.get("company_ids_file").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         })
     }
 
@@ -335,7 +339,10 @@ pub fn peer_sighting(p: &PeerView) -> Sighting {
         // peers (Apple Continuity every few minutes), and in the record it
         // would republish /record on every change (ROAD-3461). The raw map
         // stays on the plugin's own Peer/…/manufacturer leaf.
-        manufacturer: get("company_id"),
+        // Said as `Apple, Inc. (0x004c)` — the SIG registry's name with the
+        // id beside it (src/companies.rs); the bare id when the registry has
+        // no such company.
+        manufacturer: p.bluez.as_ref().and_then(|b| b.manufacturer.first()).map(|(id, _)| companies::label(*id)),
         paired: get("paired"),
         connected: get("connected"),
         source: get("source"),
@@ -346,8 +353,10 @@ pub fn peer_sighting(p: &PeerView) -> Sighting {
         .serial(&p.address)
         .notes(&format!("heard on {}", p.adapter))
         .extra(DeviceRecordExtra { bluetooth_peer: Some(extra), ..Default::default() });
-    if let Some(name) = p.bluez.as_ref().map(|b| if b.alias.is_empty() { b.name.clone() } else { b.alias.clone() }).filter(|n| !n.is_empty()) {
-        s = s.made_by("", &name);
+    let make = get("company").unwrap_or_default();
+    let name = p.bluez.as_ref().map(|b| if b.alias.is_empty() { b.name.clone() } else { b.alias.clone() }).unwrap_or_default();
+    if !make.is_empty() || !name.is_empty() {
+        s = s.made_by(&make, &name);
     }
     s
 }
@@ -407,6 +416,9 @@ pub fn peer_leaves(p: &PeerView) -> Vec<(String, String)> {
         }
         if let Some((company, _)) = b.manufacturer.first() {
             put("company_id", format!("0x{company:04x}"));
+            if let Some(name) = companies::name(*company) {
+                put("company", name.to_string());
+            }
         }
         if !b.manufacturer.is_empty() {
             let m: BTreeMap<String, String> = b.manufacturer.iter().map(|(id, d)| (format!("0x{id:04x}"), hex(d))).collect();
@@ -579,6 +591,9 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
             return;
         }
     };
+    if let Err(why) = companies::install(settings.company_ids_file.as_deref()) {
+        eprintln!("⚠️  [bluetooth] company_ids_file not read, the compiled-in SIG registry stands: {why}");
+    }
     let root = topic_root();
     let scan_state = format!("{root}/Scan/State");
     let command_topic = format!("{root}/outgoing/command");
@@ -926,12 +941,15 @@ mod tests {
         assert_eq!(y.key, "bluetooth_11_22_33_44_55_66");
         assert!(pl[0].0.starts_with(&format!("Peer/{}/", y.key)));
         for (got, k) in [
-            (&y.name, "name"), (&y.address, "address"), (&y.address_type, "address_type"), (&y.icon, "icon"), (&y.manufacturer, "company_id"),
+            (&y.name, "name"), (&y.address, "address"), (&y.address_type, "address_type"), (&y.icon, "icon"),
             (&y.paired, "paired"), (&y.connected, "connected"), (&y.source, "source"), (&y.adapter, "adapter"),
         ] {
             assert_eq!(got, &v(&pl, k), "bluetoothPeer.{k}");
         }
-        assert_eq!((y.source.as_deref(), y.connected.as_deref(), y.manufacturer.as_deref()), (Some("bluez"), Some("true"), Some("0x004c")));
+        assert_eq!((y.source.as_deref(), y.connected.as_deref(), y.manufacturer.as_deref()), (Some("bluez"), Some("true"), Some("Apple, Inc. (0x004c)")));
+        // The SIG registry names the company: a leaf of its own and the record's make.
+        assert_eq!((v(&pl, "company_id").as_deref(), v(&pl, "company").as_deref()), (Some("0x004c"), Some("Apple, Inc.")));
+        assert_eq!((ps.make.as_str(), ps.model.as_str()), ("Apple, Inc.", "Keys"));
         // ROAD-3461: rotated manufacturer data from the same company is not a
         // new record (the raw map stays on the Peer/… leaf).
         let mut rotated = b.clone();
