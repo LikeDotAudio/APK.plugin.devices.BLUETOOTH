@@ -64,6 +64,14 @@ services:
         target: /run/dbus/system_bus_socket
         bind:
           create_host_path: false
+      # THE SIG REGISTRIES (ROAD-3635): src/refresh.rs rewrites config.ini's
+      # company_ids_file and uuids_file here monthly. Its own volume because
+      # this container is root with every capability dropped — no
+      # DAC_OVERRIDE — so the uid-1000 mac-lookup-cache volume is read-only
+      # to it; a fresh named volume is root's own.
+      - type: volume
+        source: bluetooth-registry
+        target: /var/lib/apkaudio/bluetooth
     environment:
       # The broker comes from the base (APK_BAREMETAL_MQTT_HOST, as every
       # plugin). The two below are laid over SRC/config.ini's [bluetooth] only
@@ -71,3 +79,10 @@ services:
       # scan_interval_s = 5 stand.
       APK_BT_ADAPTER: ${APK_BT_ADAPTER:-}  # * = every hci*; or hci0,hci1
       APK_BT_SCAN_INTERVAL: ${APK_BT_SCAN_INTERVAL:-}
+
+volumes:
+  # THIS PLUGIN'S OWN VOLUME: the SIG registries it refreshes (src/refresh.rs).
+  # The shared plugin volumes (apk-audio-logs, mac-lookup-cache) come from the
+  # include above.
+  bluetooth-registry:
+    name: apk-audio-bluetooth-registry

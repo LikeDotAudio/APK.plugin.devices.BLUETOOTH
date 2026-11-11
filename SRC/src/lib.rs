@@ -41,11 +41,14 @@ use apkaudio_contracts::presence::{ONLINE_NOW, Presence};
 use rumqttc::{Event, LastWill, Packet, QoS};
 use serde_json::{Value, json};
 
+pub mod adverts;
 pub mod bluez;
 pub mod command;
 pub mod companies;
 pub mod hci;
+pub mod refresh;
 pub mod self_test;
+pub mod uuids;
 
 /// The compiled-in config.ini — a self test and the agent read the same text.
 pub const CONFIG_INI: &str = include_str!("../config.ini");
@@ -71,6 +74,16 @@ pub struct Settings {
     pub raw_monitor: bool,
     /// A company-id TSV laid over the compiled-in SIG registry (src/companies.rs); `None` = the seed only.
     pub company_ids_file: Option<String>,
+    /// A 16-bit UUID TSV laid over the compiled-in one (src/uuids.rs); `None` = the seed only.
+    pub uuids_file: Option<String>,
+    /// The SIG Assigned Numbers base URL the two files are refreshed from (src/refresh.rs).
+    pub registry_source: String,
+    /// How old a refreshed file may get; zero = never refresh.
+    pub registry_refresh: Duration,
+    /// How long BlueZ may refuse StartDiscovery with InProgress, not
+    /// discovering and nothing connected, before the adapter is power-cycled
+    /// once (ROAD-3634); zero = never.
+    pub discovery_unstick: Duration,
 }
 
 fn switch(key: &str, value: &str) -> Result<bool, String> {
@@ -124,6 +137,10 @@ impl Settings {
             peer_expire: Duration::from_secs(peer_expire),
             raw_monitor: switch("raw_monitor", keys.get("raw_monitor").ok_or("config.ini declares no raw_monitor")?)?,
             company_ids_file: keys.get("company_ids_file").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+            uuids_file: keys.get("uuids_file").map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+            registry_source: keys.get("registry_source").map(|p| p.trim().to_string()).unwrap_or_default(),
+            registry_refresh: Duration::from_secs(86400 * seconds("registry_refresh_days", keys.get("registry_refresh_days"))?),
+            discovery_unstick: Duration::from_secs(seconds("discovery_unstick_s", keys.get("discovery_unstick_s"))?),
         })
     }
 
@@ -280,6 +297,48 @@ pub struct PeerView {
     pub last_seen: u64,
     /// Unix seconds it arrived in this spell (presence's `online_since`).
     pub online_since: u64,
+    /// The OUI's maker (LIB.MAC_LOOKUP) — a public address only: a random
+    /// address's first three bytes are nobody's block (ROAD-3636).
+    pub oui_vendor: Option<String>,
+}
+
+/// Is this a public (IEEE-assigned) BD address, as BlueZ or the monitor says?
+pub fn is_public(p: &PeerView) -> bool {
+    let t = p.bluez.as_ref().map(|b| b.address_type.as_str()).filter(|t| !t.is_empty()).or(p.raw.as_ref().map(|r| r.address_type));
+    t == Some("public")
+}
+
+/// Every 16-bit UUID the peer advertises: BlueZ's UUIDs on the Bluetooth
+/// Base, its service-data keys, and the raw report's UUID lists and service
+/// data (ROAD-3663). Ascending, once each.
+pub fn advertised_uuids(p: &PeerView) -> Vec<u16> {
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(b) = &p.bluez {
+        ids.extend(b.uuids.iter().filter_map(|u| uuids::short(u)));
+        ids.extend(b.service_data.iter().filter_map(|(u, _)| uuids::short(u)));
+    }
+    if let Some(r) = &p.raw {
+        ids.extend(uuids::from_adv(&uuids::unhex(&r.data)));
+    }
+    ids.into_iter().collect()
+}
+
+/// What a peer's maker-specific bytes say in a published format (src/adverts.rs).
+fn decoded_leaves(p: &PeerView) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let Some(b) = &p.bluez else { return out };
+    if let Some((_, d)) = b.manufacturer.iter().find(|(id, _)| *id == adverts::APPLE) {
+        if let Some(v) = adverts::apple_continuity(d) {
+            out.push(("apple_continuity", v));
+        }
+        if let Some(v) = adverts::ibeacon(d) {
+            out.push(("ibeacon", v));
+        }
+    }
+    if let Some((_, d)) = b.service_data.iter().find(|(u, _)| uuids::short(u) == Some(adverts::FAST_PAIR)) {
+        out.push(("fast_pair", adverts::fast_pair(d)));
+    }
+    out
 }
 
 /// The value of the leaf named `leaf` (the last topic segment) in a leaf
@@ -329,36 +388,52 @@ pub fn controller_sighting(c: &hci::Controller, leaves: &[(String, String)]) -> 
 pub fn peer_sighting(p: &PeerView) -> Sighting {
     let leaves = peer_leaves(p);
     let get = |k: &str| leaf(&leaves, k);
-    let extra = DeviceRecordExtraBluetoothPeer {
-        key: filed_under(&leaves),
-        name: get("name"),
-        address: get("address"),
-        address_type: get("address_type"),
-        icon: get("icon"),
-        // The company id only: the raw manufacturer data rotates on many
-        // peers (Apple Continuity every few minutes), and in the record it
-        // would republish /record on every change (ROAD-3461). The raw map
-        // stays on the plugin's own Peer/…/manufacturer leaf.
-        // Said as `Apple, Inc. (0x004c)` — the SIG registry's name with the
-        // id beside it (src/companies.rs); the bare id when the registry has
-        // no such company.
-        manufacturer: p.bluez.as_ref().and_then(|b| b.manufacturer.first()).map(|(id, _)| companies::label(*id)),
-        paired: get("paired"),
-        connected: get("connected"),
-        source: get("source"),
-        adapter: get("adapter"),
-    };
+    // The company id only: the raw manufacturer data rotates on many
+    // peers (Apple Continuity every few minutes), and in the record it
+    // would republish /record on every change (ROAD-3461). The raw map
+    // stays on the plugin's own Peer/…/manufacturer leaf.
+    // Said as `Apple, Inc. (0x004c)` — the SIG registry's name with the
+    // id beside it (src/companies.rs); the bare id when the registry has
+    // no such company.
+    let manufacturer = p.bluez.as_ref().and_then(|b| b.manufacturer.first()).map(|(id, _)| companies::label(*id));
+    let extra = peer_extra(&[
+        ("key", Some(filed_under(&leaves))),
+        ("name", get("name")),
+        ("address", get("address")),
+        ("addressType", get("address_type")),
+        ("icon", get("icon")),
+        ("manufacturer", manufacturer),
+        ("paired", get("paired")),
+        ("connected", get("connected")),
+        ("source", get("source")),
+        ("adapter", get("adapter")),
+        // ROAD-3663: what it advertises it offers, named.
+        ("services", get("services")),
+    ]);
     let mut s = Sighting::new("bluetooth", &p.address)
         .class("Bluetooth peer")
         .serial(&p.address)
         .notes(&format!("heard on {}", p.adapter))
-        .extra(DeviceRecordExtra { bluetooth_peer: Some(extra), ..Default::default() });
-    let make = get("company").unwrap_or_default();
+        .extra(DeviceRecordExtra { bluetooth_peer: extra, ..Default::default() });
+    // The SIG company the advertisement names, else the OUI's maker of a
+    // public address (ROAD-3636). Neither is guessed for a random address.
+    let make = get("company").or_else(|| get("oui_vendor")).unwrap_or_default();
     let name = p.bluez.as_ref().map(|b| if b.alias.is_empty() { b.name.clone() } else { b.alias.clone() }).unwrap_or_default();
     if !make.is_empty() || !name.is_empty() {
         s = s.made_by(&make, &name);
     }
     s
+}
+
+/// The record's `extra.bluetoothPeer` from its fields (contract names).
+/// Built through JSON, not a struct literal, so the crate compiles against a
+/// contracts release with or without a field (`services` arrived in the
+/// monorepo's contracts after sdk-v2.3): a field the release does not know
+/// is dropped, as any unknown key is.
+fn peer_extra(fields: &[(&str, Option<String>)]) -> Option<DeviceRecordExtraBluetoothPeer> {
+    let o: serde_json::Map<String, Value> =
+        fields.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.to_string(), Value::String(v.clone())))).collect();
+    serde_json::from_value(Value::Object(o)).ok()
 }
 
 /// The D2 id of a peer that is no longer heard, from its address alone.
@@ -417,7 +492,7 @@ pub fn peer_leaves(p: &PeerView) -> Vec<(String, String)> {
         if let Some((company, _)) = b.manufacturer.first() {
             put("company_id", format!("0x{company:04x}"));
             if let Some(name) = companies::name(*company) {
-                put("company", name.to_string());
+                put("company", name);
             }
         }
         if !b.manufacturer.is_empty() {
@@ -441,6 +516,16 @@ pub fn peer_leaves(p: &PeerView) -> Vec<(String, String)> {
                 put(field, yes(v));
             }
         }
+    }
+    for (field, value) in decoded_leaves(p) {
+        put(field, value);
+    }
+    let ids = advertised_uuids(p);
+    if !ids.is_empty() {
+        put("services", uuids::label(ids));
+    }
+    if let Some(v) = p.oui_vendor.as_ref().filter(|v| !v.is_empty() && is_public(p)) {
+        put("oui_vendor", v.clone());
     }
     if let Some(r) = &p.raw {
         if p.bluez.is_none() {
@@ -536,6 +621,22 @@ pub fn peer_views(
     views.into_values().collect()
 }
 
+/// ROAD-3634. BlueZ can wedge refusing every StartDiscovery with
+/// `org.bluez.Error.InProgress` while the adapter says it is not discovering
+/// (seen 2026-11-07 after the container was recreated mid-scan; even
+/// `bluetoothctl scan on` failed). Power-cycling the adapter clears it. Due
+/// when the refusal has lasted `after`, the adapter is still not discovering,
+/// no peer on it is connected (a power cycle drops every link) and this
+/// episode has not been cycled already — once, never in a loop.
+pub fn unstick_due(since: Instant, now: Instant, after: Duration, discovering: Option<bool>, connected: bool, already: bool) -> bool {
+    !after.is_zero() && !already && !connected && discovering != Some(true) && now.saturating_duration_since(since) >= after
+}
+
+/// Is a StartDiscovery refusal the wedge [`unstick_due`] is about?
+pub fn is_in_progress(why: &str) -> bool {
+    why.contains("org.bluez.Error.InProgress")
+}
+
 /// Is this a retained, non-empty field under Device/ or Peer/ — left by an
 /// older build or a killed one?
 pub fn is_stale_retained(root: &str, topic: &str, retained: bool, payload: &[u8]) -> bool {
@@ -594,6 +695,21 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
     if let Err(why) = companies::install(settings.company_ids_file.as_deref()) {
         eprintln!("⚠️  [bluetooth] company_ids_file not read, the compiled-in SIG registry stands: {why}");
     }
+    if let Err(why) = uuids::install(settings.uuids_file.as_deref()) {
+        eprintln!("⚠️  [bluetooth] uuids_file not read, the compiled-in SIG UUIDs stand: {why}");
+    }
+    // ROAD-3635: the two registry files are refreshed by the plugin itself.
+    let registry_status = Arc::new(Mutex::new(String::new()));
+    refresh::start(
+        settings.registry_source.clone(),
+        settings.company_ids_file.clone(),
+        settings.uuids_file.clone(),
+        settings.registry_refresh,
+        registry_status.clone(),
+    );
+    // ROAD-3636: the maker of a PUBLIC address's OUI. Non-blocking: a name
+    // appears a sweep or two after the peer does (LIB.MAC_LOOKUP's budget).
+    let vendors = apkaudio_maclookup::MacVendors::start();
     let root = topic_root();
     let scan_state = format!("{root}/Scan/State");
     let command_topic = format!("{root}/outgoing/command");
@@ -712,6 +828,11 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
     let mut said: Option<(String, Instant)> = None;
     let mut bluez_why = String::new();
     let mut discovery_errors: HashMap<String, String> = HashMap::new();
+    // ROAD-3634: since when each adapter has refused with InProgress, which
+    // were power-cycled this episode, and the last such cycle in words.
+    let mut stuck_since: HashMap<String, Instant> = HashMap::new();
+    let mut unstuck: HashSet<String> = HashSet::new();
+    let mut unstick_note = String::new();
     loop {
         let now = Instant::now();
         let controllers = hci::controllers(settings.adapter.as_deref(), SYSFS);
@@ -744,16 +865,50 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         if let (Some(bz), Some(snap)) = (&bz, &snap) {
             let mut d = lock(&discovery);
             for a in snap.adapters.iter().filter(|a| controllers.iter().any(|c| c.adapter == a.adapter)) {
+                if a.discovering == Some(true) {
+                    stuck_since.remove(&a.adapter);
+                    unstuck.remove(&a.adapter);
+                }
                 let want = d.wanted.get(&a.adapter).copied().unwrap_or(settings.discover);
                 if want && a.powered == Some(true) && a.discovering != Some(true) {
                     match bz.start_discovery(&a.path) {
                         Ok(()) => {
                             d.started.insert(a.path.clone());
                             discovery_errors.remove(&a.adapter);
+                            stuck_since.remove(&a.adapter);
+                            unstuck.remove(&a.adapter);
                         }
                         Err(why) => {
                             if discovery_errors.get(&a.adapter) != Some(&why) {
                                 eprintln!("⚠️  [bluetooth] {}: discovery not started: {why}", a.adapter);
+                            }
+                            if is_in_progress(&why) {
+                                let since = *stuck_since.entry(a.adapter.clone()).or_insert(now);
+                                let connected = snap.peers.iter().any(|p| p.adapter == a.adapter && p.connected == Some(true));
+                                if unstick_due(since, now, settings.discovery_unstick, a.discovering, connected, unstuck.contains(&a.adapter)) {
+                                    let off = bz.set_powered(&a.path, false);
+                                    std::thread::sleep(Duration::from_secs(1));
+                                    let on = bz.set_powered(&a.path, true);
+                                    let waited = now.saturating_duration_since(since).as_secs();
+                                    unstick_note = match (off, on) {
+                                        (Ok(()), Ok(())) => format!(
+                                            "{} power-cycled at unix {} after {waited}s of InProgress, nothing connected",
+                                            a.adapter,
+                                            unix_now()
+                                        ),
+                                        (off, on) => format!(
+                                            "{} power cycle after {waited}s of InProgress failed: off {}, on {}",
+                                            a.adapter,
+                                            off.err().unwrap_or_else(|| "ok".into()),
+                                            on.err().unwrap_or_else(|| "ok".into())
+                                        ),
+                                    };
+                                    eprintln!("🔁 [bluetooth] {unstick_note}");
+                                    d.started.remove(&a.path);
+                                    unstuck.insert(a.adapter.clone());
+                                }
+                            } else {
+                                stuck_since.remove(&a.adapter);
                             }
                             discovery_errors.insert(a.adapter.clone(), why);
                         }
@@ -773,6 +928,9 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         heard.update(snap.as_ref().map(|s| s.peers.as_slice()).unwrap_or_default(), &adv, now);
         heard.prune(now, settings.peer_expire);
         let mut views = peer_views(snap.as_ref(), &adv, &heard, &controllers, now, settings.peer_expire);
+        for v in views.iter_mut().filter(|v| is_public(v)) {
+            v.oui_vendor = vendors.vendor(&v.address);
+        }
         let unix = unix_now();
         let live: Vec<String> = views.iter().map(|v| v.address.clone()).collect();
         for v in &mut views {
@@ -834,13 +992,23 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
         // The agent state, restated every RESTATE or when it changes.
         let up = controllers.iter().filter(|c| c.up == Some(true)).count();
         let bluez_word = if snap.is_some() { "bluez present".to_string() } else { bluez_why.clone() };
+        let stuck: Vec<String> = stuck_since
+            .iter()
+            .map(|(a, t)| format!("{a} refused discovery (InProgress) for {}s", now.saturating_duration_since(*t).as_secs()))
+            .collect();
+        let registry = lock(&registry_status).clone();
         let detail = format!(
-            "{} controller(s), {up} up; {}; raw monitor {}; {} peer(s) heard; sweep every {}s",
+            "{} controller(s), {up} up; {}; raw monitor {}; {} peer(s) heard; sweep every {}s; SIG registry {} companies, {} UUIDs{}{}{}",
             controllers.len(),
             bluez_word,
             lock(&monitor_state),
             views.len(),
-            settings.scan_interval.as_secs()
+            settings.scan_interval.as_secs(),
+            companies::len(),
+            uuids::len(),
+            if registry.is_empty() { String::new() } else { format!(" ({registry})") },
+            if stuck.is_empty() { String::new() } else { format!("; {}", stuck.join(", ")) },
+            if unstick_note.is_empty() { String::new() } else { format!("; {unstick_note}") },
         );
         let due = said.as_ref().is_none_or(|(d, at)| *d != detail || at.elapsed() >= RESTATE);
         if due {
@@ -893,6 +1061,7 @@ mod tests {
             raw: None,
             last_seen: 0,
             online_since: 0,
+            oui_vendor: None,
         };
         let seen = peer_sighting(&view("hci0")).device_id();
         assert_eq!(seen, peer_sighting(&view("hci1")).device_id());
@@ -934,7 +1103,7 @@ mod tests {
         b.icon = "input-keyboard".into();
         b.paired = Some(true);
         b.manufacturer = vec![(0x004c, vec![1, 2])];
-        let view = PeerView { address: b.address.clone(), adapter: "hci0".into(), bluez: Some(b.clone()), raw: None, last_seen: 5, online_since: 1 };
+        let view = PeerView { address: b.address.clone(), adapter: "hci0".into(), bluez: Some(b.clone()), raw: None, last_seen: 5, online_since: 1, oui_vendor: None };
         let pl = peer_leaves(&view);
         let ps = peer_sighting(&view);
         let y = ps.extra.clone().and_then(|e| e.bluetooth_peer).expect("bluetoothPeer");
@@ -1086,6 +1255,67 @@ mod tests {
         let sent: Vec<_> = peer_leaves(&v).into_iter().map(|(t, p)| (format!("{}/{t}", topic_root()), p)).collect();
         assert!(feed(&mut book(), &sent, Instant::now()).is_empty());
         assert!(sent.iter().all(|(t, _)| t.contains(&format!("/Peer/{KEY}/"))));
+    }
+
+    /// ROAD-3634: the wedge is power-cycled once, after the configured wait,
+    /// never while discovering or while anything is connected.
+    #[test]
+    fn a_stuck_adapter_is_power_cycled_once_and_only_when_nothing_is_connected() {
+        let t0 = Instant::now();
+        let after = Settings::from_ini(CONFIG_INI).unwrap().discovery_unstick;
+        assert_eq!(after, Duration::from_secs(60));
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert!(!unstick_due(t0, at(59), after, Some(false), false, false), "not before the wait");
+        assert!(unstick_due(t0, at(60), after, Some(false), false, false));
+        assert!(unstick_due(t0, at(60), after, None, false, false));
+        assert!(!unstick_due(t0, at(600), after, Some(true), false, false), "discovering is not stuck");
+        assert!(!unstick_due(t0, at(600), after, Some(false), true, false), "a connected peer is never dropped");
+        assert!(!unstick_due(t0, at(600), after, Some(false), false, true), "once per episode");
+        assert!(!unstick_due(t0, at(600), Duration::ZERO, Some(false), false, false), "0 = never");
+        assert!(is_in_progress("org.bluez.Error.InProgress: Operation already in progress"));
+        assert!(!is_in_progress("org.bluez.Error.NotReady"));
+    }
+
+    /// ROAD-3663 / ROAD-3636: a Fitbit-shaped peer carries its services named,
+    /// in its leaves and on its record; an Apple peer its Continuity types; a
+    /// public address its OUI's maker, a random one never.
+    #[test]
+    fn a_peer_says_what_it_offers_and_who_made_it() {
+        let fitbit = bluez::Peer {
+            address: "5A:A6:53:81:89:A2".into(),
+            address_type: "random".into(),
+            name: "Charge 6".into(),
+            uuids: vec!["0000180d-0000-1000-8000-00805f9b34fb".into(), "0000fd62-0000-1000-8000-00805f9b34fb".into()],
+            ..Default::default()
+        };
+        let v = PeerView { address: fitbit.address.clone(), adapter: "hci0".into(), bluez: Some(fitbit), oui_vendor: Some("Nobody".into()), ..Default::default() };
+        let leaves = peer_leaves(&v);
+        assert_eq!(leaf(&leaves, "services").as_deref(), Some("0x180d Heart Rate · 0xfd62 Google LLC"));
+        assert_eq!(leaf(&leaves, "oui_vendor"), None, "a random address has no OUI");
+        let rec = serde_json::to_value(peer_sighting(&v).record(0).unwrap()).unwrap();
+        // The field rides the record when the contracts carry it (the monorepo's).
+        let services = &rec["extra"]["bluetoothPeer"]["services"];
+        assert!(services.is_null() || services == "0x180d Heart Rate · 0xfd62 Google LLC");
+
+        let apple = bluez::Peer {
+            address: "B0:F2:F6:00:00:01".into(),
+            address_type: "public".into(),
+            manufacturer: vec![(0x004c, vec![0x10, 0x02, 0x1b, 0x04])],
+            service_data: vec![("0000fe2c-0000-1000-8000-00805f9b34fb".into(), vec![1, 2, 3])],
+            ..Default::default()
+        };
+        let v = PeerView { address: apple.address.clone(), adapter: "hci0".into(), bluez: Some(apple), oui_vendor: Some("Samsung Electronics Co.,Ltd".into()), ..Default::default() };
+        let leaves = peer_leaves(&v);
+        assert_eq!(leaf(&leaves, "apple_continuity").as_deref(), Some("Nearby Info (0x10)"));
+        assert_eq!(leaf(&leaves, "fast_pair").as_deref(), Some("model 0x010203"));
+        assert_eq!(leaf(&leaves, "oui_vendor").as_deref(), Some("Samsung Electronics Co.,Ltd"));
+        assert_eq!(leaf(&leaves, "company").as_deref(), Some("Apple, Inc."));
+        let raw_only = PeerView { address: "B0:F2:F6:00:00:02".into(), adapter: "hci0".into(), oui_vendor: Some("Samsung".into()),
+            raw: Some(hci::RawAdv { adapter: "hci0".into(), address: "B0:F2:F6:00:00:02".into(), address_type: "public", rssi: -70, event_type: 0,
+                data: "05030d1862fd".into(), count: 1, seen: Instant::now() }), ..Default::default() };
+        let r = peer_sighting(&raw_only).record(0).unwrap();
+        assert_eq!(r.make, "Samsung", "no company id: the OUI's maker of a public address");
+        assert_eq!(leaf(&peer_leaves(&raw_only), "services").as_deref(), Some("0x180d Heart Rate · 0xfd62 Google LLC"));
     }
 
     fn peer(rssi: Option<i16>, connected: Option<bool>) -> bluez::Peer {

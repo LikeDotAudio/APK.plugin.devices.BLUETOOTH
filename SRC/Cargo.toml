@@ -16,6 +16,12 @@ libc = "0.2"
 # BlueZ over the host's system bus (/run/dbus/system_bus_socket): adapters,
 # discovery, Device1 objects, pair/connect/trust. Pure Rust, blocking API.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+# The maker of a PUBLIC BD address's OUI (ROAD-3636), under the library's own
+# daily budget and shared cache — never asked about a random address.
+apkaudio-maclookup = { git = "https://github.com/LikeDotAudio/APK.plugin.protocol.MAC_LOOKUP", tag = "maclookup-v2.3.0" }
+# The SIG registry refresh (src/refresh.rs, ROAD-3635): four GETs a month.
+# ureq, as LIB.MAC_LOOKUP already links it — no second HTTP stack.
+ureq = "2.12"
 
 [[bin]]
 name = "apk-bluetooth"

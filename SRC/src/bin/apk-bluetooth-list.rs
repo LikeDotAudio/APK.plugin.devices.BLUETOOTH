@@ -24,6 +24,9 @@ fn main() {
     if let Err(why) = apkaudio_bluetooth::companies::install(settings.company_ids_file.as_deref()) {
         eprintln!("⚠️  company_ids_file: {why}");
     }
+    if let Err(why) = apkaudio_bluetooth::uuids::install(settings.uuids_file.as_deref()) {
+        eprintln!("⚠️  uuids_file: {why}");
+    }
     let controllers = hci::controllers(settings.adapter.as_deref(), SYSFS);
     let snap = match bluez::Bluez::connect().and_then(|b| b.snapshot()) {
         Ok(s) => Some(s),
