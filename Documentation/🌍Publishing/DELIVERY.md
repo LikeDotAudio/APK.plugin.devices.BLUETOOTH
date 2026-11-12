@@ -49,5 +49,13 @@ In the pod: `DISCOVERY.Engine/Docker/docker-compose.yml` include:s it, and the `
 * CI: `.github/workflows/ci.yml` → the SDK's `plugin-ci.yml@sdk-v0.9`.
 * No registry, no image of its own.
 
+## Delivered 2026-11-11 – 2026-11-12
+
+From this repository's own commits (the commit message is the record):
+
+- Bluetooth: unstick BlueZ's InProgress wedge, refresh the SIG registries itself, name services and decode Apple/Fast Pair/OUI (ROAD-3634, ROAD-3635, ROAD-3636, ROAD-3663) (`d3c010b`)
+- pin sdk-v2.4 and the providers re-released on it (ROAD-3731: contracts 2.4.0 published) (`8b06520`)
+- ROAD-3731: error/warn prints go through apk_plugin_runner::elog! (6 lines) so they reach System/Log/<token>/<level> (`c764d7a`)
+
 ## Releases
 - **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — on `sdk-v2.0` (contracts 2.0.0); every manifest says 2.0.0; GitHub release `v2.0.0`.
