@@ -8,8 +8,8 @@ version = "2.0.0"
 edition = "2024"
 
 [dependencies]
-apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.4" }
-apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.4" }
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.5" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.5" }
 rumqttc = "0.24"
 serde_json = "1"
 libc = "0.2"
@@ -18,7 +18,7 @@ libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 # The maker of a PUBLIC BD address's OUI (ROAD-3636), under the library's own
 # daily budget and shared cache — never asked about a random address.
-apkaudio-maclookup = { git = "https://github.com/LikeDotAudio/APK.plugin.protocol.MAC_LOOKUP", tag = "maclookup-v2.4.0" }
+apkaudio-maclookup = { git = "https://github.com/LikeDotAudio/APK.plugin.protocol.MAC_LOOKUP", tag = "maclookup-v2.5.0" }
 # The SIG registry refresh (src/refresh.rs, ROAD-3635): four GETs a month.
 # ureq, as LIB.MAC_LOOKUP already links it — no second HTTP stack.
 ureq = "2.12"
