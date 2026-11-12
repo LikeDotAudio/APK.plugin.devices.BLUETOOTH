@@ -651,7 +651,7 @@ fn start_monitor(book: Arc<Mutex<hci::RawBook>>, state: Arc<Mutex<String>>) {
         let monitor = match hci::Monitor::open() {
             Ok(m) => m,
             Err(why) => {
-                eprintln!("⚠️  [bluetooth] raw monitor off: {why}");
+                apk_plugin_runner::elog!(warn, "⚠️  [bluetooth] raw monitor off: {why}");
                 *state.lock().unwrap_or_else(|e| e.into_inner()) = format!("off: {why}");
                 return;
             }
@@ -687,16 +687,16 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
     let settings = match Settings::load() {
         Ok(s) => s,
         Err(why) => {
-            eprintln!("🛑 [bluetooth] {why}");
+            apk_plugin_runner::elog!(error, "🛑 [bluetooth] {why}");
             apk_plugin_runner::loopback::fatal(why);
             return;
         }
     };
     if let Err(why) = companies::install(settings.company_ids_file.as_deref()) {
-        eprintln!("⚠️  [bluetooth] company_ids_file not read, the compiled-in SIG registry stands: {why}");
+        apk_plugin_runner::elog!(warn, "⚠️  [bluetooth] company_ids_file not read, the compiled-in SIG registry stands: {why}");
     }
     if let Err(why) = uuids::install(settings.uuids_file.as_deref()) {
-        eprintln!("⚠️  [bluetooth] uuids_file not read, the compiled-in SIG UUIDs stand: {why}");
+        apk_plugin_runner::elog!(warn, "⚠️  [bluetooth] uuids_file not read, the compiled-in SIG UUIDs stand: {why}");
     }
     // ROAD-3635: the two registry files are refreshed by the plugin itself.
     let registry_status = Arc::new(Mutex::new(String::new()));
@@ -880,7 +880,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                         }
                         Err(why) => {
                             if discovery_errors.get(&a.adapter) != Some(&why) {
-                                eprintln!("⚠️  [bluetooth] {}: discovery not started: {why}", a.adapter);
+                                apk_plugin_runner::elog!(warn, "⚠️  [bluetooth] {}: discovery not started: {why}", a.adapter);
                             }
                             if is_in_progress(&why) {
                                 let since = *stuck_since.entry(a.adapter.clone()).or_insert(now);
@@ -1024,7 +1024,7 @@ pub fn run_bluetooth_agent(mqtt_host: &str, mqtt_port: u16) {
                     }
                     *lock(&agent_state) = entries;
                 }
-                Err(e) => eprintln!("⚠️  [bluetooth] agent state not publishable: {e:?}"),
+                Err(e) => apk_plugin_runner::elog!(warn, "⚠️  [bluetooth] agent state not publishable: {e:?}"),
             }
             said = Some((detail, Instant::now()));
         }
