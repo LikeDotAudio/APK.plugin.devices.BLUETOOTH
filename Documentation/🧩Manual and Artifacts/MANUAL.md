@@ -27,7 +27,7 @@ Each controller has its own panel. The picture shows the shipped template with n
 
 ![The controller panel template: name, address, status and counters](../%F0%9F%93%B8Shots/panel.png)
 
-*The Touch Panel Builder draws the template. The header says that nothing is sent.*
+*The Touch Panel Builder draws the template. The header says that the panel sends nothing.*
 
 ## Control a controller or a device
 
