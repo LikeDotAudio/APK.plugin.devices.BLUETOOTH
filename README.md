@@ -12,14 +12,14 @@ Python runner, which listed controllers only).
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it runs a binary from the shared plugin image built by `PODS/POD.THICK/DISCOVERY.Engine/Docker/Dockerfile`, extending `plugin-host` in `DISCOVERY.Engine/Docker/plugin-base.yml` |
-| **Source** | `SRC/` — crate `apkaudio-bluetooth` 0.3.0, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.BLUETOOTH`) that also builds from this repository alone; bins `apk-bluetooth` (`apk_plugin_runner::main!(token = "bluetooth", lib = apkaudio_bluetooth, run = […], panels = [bluetooth])`) and `apk-bluetooth-list` (what it would publish, printed; `--self-test` for the device-depth self test). Modules: `src/hci.rs` (sysfs, `HCIGETDEVINFO`, the monitor channel), `src/bluez.rs` (BlueZ over D-Bus, `zbus` blocking), `src/command.rs`, `src/lib.rs`, `src/self_test.rs` |
+| **Source** | `SRC/` — crate `apkaudio-bluetooth` 2.0.0, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.BLUETOOTH`) that also builds from this repository alone; bins `apk-bluetooth` (`apk_plugin_runner::main!(token = "bluetooth", lib = apkaudio_bluetooth, run = […], panels = [bluetooth])`) and `apk-bluetooth-list` (what it would publish, printed; `--self-test` for the device-depth self test). Modules: `src/hci.rs` (sysfs, `HCIGETDEVINFO`, the monitor channel), `src/bluez.rs` (BlueZ over D-Bus, `zbus` blocking), `src/command.rs`, `src/lib.rs`, `src/self_test.rs` |
 | **Container** | `Plugin-BLUETOOTH`, command `apk-bluetooth`, **user 0:0**, `apparmor:unconfined` (docker-default denies D-Bus), the host's `/run/dbus/system_bus_socket` bound in — why each, in the compose file |
 | **Profile** | `baremetal`, `discovery` |
 | **Network** | host (HCI sockets are per network namespace) |
 | **Capability** | `NET_RAW`, for the HCI monitor channel only (`cap_drop: ALL` from the base) |
 | **Talks to** | the broker; BlueZ (`org.bluez`) on the host system bus; the kernel (sysfs, HCI sockets) |
 | **Bus token** | `bluetooth` |
-| **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v0.9` (cargo test + clippy alone, api shape, compose config) |
+| **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v2.5` (cargo test + clippy alone, api shape, compose config) |
 
 ## On the bus
 
@@ -68,3 +68,10 @@ More: [Documentation/](Documentation/README.md).
 <!-- wiki:smoke -->
 **Smoke test** — ✅ PASS 2/2 since 2026-10-31 12:49 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
 <!-- /wiki:smoke -->
+
+## Documentation
+
+- [Manual](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/MANUAL.md) (Simplified Technical English, with screenshot)
+- [Contracts](Documentation/%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md)
+- [Character](Documentation/%F0%9F%8F%9BPhilosophy/CHARACTER.md)
+- [Development ideas](Documentation/%F0%9F%92%A1Notes%20and%20Ideas/DEVELOPMENT-IDEAS.md)
