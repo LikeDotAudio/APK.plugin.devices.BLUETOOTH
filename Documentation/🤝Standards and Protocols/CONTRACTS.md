@@ -42,3 +42,13 @@ Paths are under `SRC/`.
 ## External standards
 
 Bluetooth SIG Assigned Numbers, Apple iBeacon, Google Fast Pair (service `0xfe2c`), BlueZ D-Bus API.
+
+## Additions: configuration override and bus housekeeping
+
+| Contract | Direction | Detail | Kept at |
+|---|---|---|---|
+| `APK_PLUGIN_CONFIG` | env, read | path of a `config.ini` that replaces the compiled-in file | `SRC/src/lib.rs:157` |
+| `Device/+/+`, `Peer/+/+` | subscribe | a stale retained leaf is cleared with an empty retained payload | `SRC/src/agent.rs:134-141` |
+| `Scan/State` last will | publish, retained, QoS 1 | `idle`; `scanning` on each connect; `idle` at stop | `SRC/src/agent.rs:96`, `:122`, `:185` |
+| Agent state report | publish | `AgentReport` (`listening` or `partial`) with the adapter names, restated or on change | `SRC/src/agent.rs:383-390` |
+| Presence | publish | sighting of each controller that has a known `up` state; `gone` when it leaves | `SRC/src/agent.rs:341-346` |
